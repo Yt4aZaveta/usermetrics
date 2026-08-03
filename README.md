@@ -28,6 +28,21 @@ sudo -u www-data git clone https://github.com/Yt4aZaveta/usermetrics.git /var/ww
 sudo -u www-data php /var/www/nextcloud/occ app:enable usermetrics
 ```
 
+## Grafana dashboard
+
+Import [`grafana/dashboard.json`](grafana/dashboard.json):
+
+1. Grafana → **Dashboards → New → Import**
+2. Upload the file (or paste its contents)
+3. Pick your Prometheus datasource
+
+The dashboard has:
+
+- **Server overview** — users, storage, shares, top consumers, inactivity, quota usage
+- **User detail** — switch the **User** dropdown for per-user stats
+
+Prometheus must scrape Nextcloud `/metrics` (metric names start with `nextcloud_usermetrics_`).
+
 ## Endpoint
 
 Metrics appear on the instance `/metrics` endpoint together with core Nextcloud metrics:
