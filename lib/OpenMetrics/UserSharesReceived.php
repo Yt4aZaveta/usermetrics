@@ -26,7 +26,9 @@ class UserSharesReceived extends AbstractUserMetricFamily {
 
 	#[\Override]
 	public function unit(): string {
-		return 'shares';
+		// OpenMetrics requires the unit to be a suffix of the metric name,
+		// which "shares" is not for "..._shares_received".
+		return '';
 	}
 
 	#[\Override]

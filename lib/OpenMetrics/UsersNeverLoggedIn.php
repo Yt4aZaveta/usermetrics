@@ -33,7 +33,9 @@ class UsersNeverLoggedIn implements IMetricFamily {
 
 	#[\Override]
 	public function unit(): string {
-		return 'users';
+		// OpenMetrics requires the unit to be a suffix of the metric name,
+		// which "users" is not for "..._never_logged_in".
+		return '';
 	}
 
 	#[\Override]

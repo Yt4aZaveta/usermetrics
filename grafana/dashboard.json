@@ -454,7 +454,7 @@
       "pluginVersion": "10.4.0",
       "targets": [
         {
-          "expr": "(time() - nextcloud_usermetrics_user_last_login_timestamp_seconds) / 86400",
+          "expr": "((time() - nextcloud_usermetrics_user_last_login_timestamp_seconds) / 86400) and nextcloud_usermetrics_user_last_login_timestamp_seconds > 0",
           "format": "table",
           "instant": true,
           "legendFormat": "__auto",
@@ -837,7 +837,7 @@
       "pluginVersion": "10.4.0",
       "targets": [
         {
-          "expr": "nextcloud_usermetrics_user_last_login_timestamp_seconds{user=\"$user\"} * 1000",
+          "expr": "(nextcloud_usermetrics_user_last_login_timestamp_seconds{user=\"$user\"} > 0) * 1000",
           "legendFormat": "last login",
           "refId": "A"
         }

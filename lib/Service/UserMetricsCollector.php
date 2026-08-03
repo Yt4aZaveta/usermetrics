@@ -11,6 +11,7 @@ namespace OCA\UserMetrics\Service;
 
 use OCA\UserMetrics\AppInfo\Application;
 use OCP\DB\QueryBuilder\IQueryBuilder;
+use OCP\DB\QueryBuilder\IQueryFunction;
 use OCP\Files\FileInfo;
 use OCP\Files\IMimeTypeLoader;
 use OCP\IAppConfig;
@@ -303,21 +304,32 @@ class UserMetricsCollector {
 	}
 
 	/**
+	 * Home mount points are stored as "/{uid}/", not "/".
+	 * Use QB concat so quoting works on MySQL, PostgreSQL and SQLite.
+	 */
+	private function homeMountPoint(IQueryBuilder $qb, string $userIdColumn = 'm.user_id'): IQueryFunction {
+		return $qb->func()->concat(
+			$qb->createNamedParameter('/'),
+			$userIdColumn,
+			$qb->createNamedParameter('/'),
+		);
+	}
+
+	/**
 	 * @param array<string, UserRow> $users
 	 */
 	private function enrichStorage(array &$users): void {
 		try {
+			$filesHash = md5('files');
+			$trashHash = md5('files_trashbin');
 			$qb = $this->db->getQueryBuilder();
-			$result = $qb->select('m.user_id', 'f.path', 'f.size')
+			$result = $qb->select('m.user_id', 'f.path_hash', 'f.size')
 				->from('mounts', 'm')
 				->innerJoin('m', 'filecache', 'f', $qb->expr()->andX(
 					$qb->expr()->eq('f.storage', 'm.storage_id'),
-					$qb->expr()->in('f.path', $qb->createNamedParameter(['files', 'files_trashbin'], IQueryBuilder::PARAM_STR_ARRAY)),
+					$qb->expr()->in('f.path_hash', $qb->createNamedParameter([$filesHash, $trashHash], IQueryBuilder::PARAM_STR_ARRAY)),
 				))
-				->where($qb->expr()->eq(
-					'm.mount_point',
-					$qb->createFunction("CONCAT('/', `m`.`user_id`, '/')")
-				))
+				->where($qb->expr()->eq('m.mount_point', $this->homeMountPoint($qb)))
 				->andWhere($qb->expr()->isNotNull('m.user_id'))
 				->executeQuery();
 
@@ -330,9 +342,10 @@ class UserMetricsCollector {
 				if ($size < 0) {
 					$size = 0;
 				}
-				if ((string)$row['path'] === 'files') {
+				$pathHash = (string)$row['path_hash'];
+				if ($pathHash === $filesHash) {
 					$users[$uid]['storage_used_bytes'] = $size;
-				} elseif ((string)$row['path'] === 'files_trashbin') {
+				} elseif ($pathHash === $trashHash) {
 					$users[$uid]['trashbin_bytes'] = $size;
 				}
 			}
@@ -370,7 +383,7 @@ class UserMetricsCollector {
 			$qb = $this->db->getQueryBuilder();
 			$result = $qb->select('share_with', $qb->func()->count('*', 'cnt'))
 				->from('share')
-				->where($qb->expr()->eq('share_type', $qb->createNamedParameter(IShare::TYPE_USER)))
+				->where($qb->expr()->eq('share_type', $qb->createNamedParameter(IShare::TYPE_USER, IQueryBuilder::PARAM_INT)))
 				->groupBy('share_with')
 				->executeQuery();
 
@@ -397,10 +410,7 @@ class UserMetricsCollector {
 			$result = $qb->select('m.user_id', 'f.mimetype', $qb->func()->count('*', 'cnt'))
 				->from('mounts', 'm')
 				->innerJoin('m', 'filecache', 'f', $qb->expr()->eq('f.storage', 'm.storage_id'))
-				->where($qb->expr()->eq(
-					'm.mount_point',
-					$qb->createFunction("CONCAT('/', `m`.`user_id`, '/')")
-				))
+				->where($qb->expr()->eq('m.mount_point', $this->homeMountPoint($qb)))
 				->andWhere($qb->expr()->isNotNull('m.user_id'))
 				->andWhere($qb->expr()->like('f.path', $qb->createNamedParameter('files/%')))
 				->groupBy('m.user_id', 'f.mimetype')
@@ -483,7 +493,7 @@ class UserMetricsCollector {
 			$qb = $this->db->getQueryBuilder();
 			$result = $qb->select('uid', $qb->func()->count('*', 'cnt'))
 				->from('twofactor_providers')
-				->where($qb->expr()->eq('enabled', $qb->createNamedParameter(1)))
+				->where($qb->expr()->eq('enabled', $qb->createNamedParameter(1, IQueryBuilder::PARAM_INT)))
 				->groupBy('uid')
 				->executeQuery();
 
@@ -509,10 +519,7 @@ class UserMetricsCollector {
 			$result = $qb->select('user_id', $qb->func()->count('*', 'cnt'))
 				->from('mounts')
 				->where($qb->expr()->isNotNull('user_id'))
-				->andWhere($qb->expr()->neq(
-					'mount_point',
-					$qb->createFunction("CONCAT('/', `user_id`, '/')")
-				))
+				->andWhere($qb->expr()->neq('mount_point', $this->homeMountPoint($qb, 'user_id')))
 				->groupBy('user_id')
 				->executeQuery();
 
@@ -554,12 +561,5 @@ class UserMetricsCollector {
 	private function getCacheTtl(): int {
 		$ttl = $this->appConfig->getValueInt(Application::APP_ID, 'cache_ttl', 300);
 		return max(30, $ttl);
-	}
-
-	/**
-	 * @return array<int, string>
-	 */
-	public static function shareTypeNames(): array {
-		return self::SHARE_TYPE_NAMES;
 	}
 }
