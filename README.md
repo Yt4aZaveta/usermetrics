@@ -6,9 +6,8 @@ Requires **Nextcloud 33–34** (OpenMetrics API introduced in 33).
 
 ## Install from release (recommended)
 
-1. Open the latest release: https://github.com/Yt4aZaveta/usermetrics/releases/latest  
-2. Download `usermetrics-1.0.0.tar.gz` (or the newest `usermetrics-*.tar.gz`).  
-3. On the Nextcloud server, extract into `custom_apps` (folder must be named `usermetrics`):
+1. Download the latest `usermetrics-*.tar.gz` from https://github.com/Yt4aZaveta/usermetrics/releases/latest  
+2. Extract and enable:
 
 ```bash
 cd /path/to/nextcloud/custom_apps
@@ -16,14 +15,12 @@ sudo -u www-data tar xzf /path/to/usermetrics-1.0.0.tar.gz
 sudo -u www-data php /path/to/nextcloud/occ app:enable usermetrics
 ```
 
-4. Confirm:
+3. Confirm:
 
 ```bash
 sudo -u www-data php /path/to/nextcloud/occ app:list | grep usermetrics
 curl -s http://127.0.0.1/metrics | grep usermetrics
 ```
-
-Web UI alternative: **Apps → Download and enable** is not used for this package; use **Apps → … → Install from store** only if published, otherwise extract the tarball as above (or upload via SSH). Some hosts also allow placing the archive under `custom_apps` and extracting there.
 
 ### Install from git
 
