@@ -1,0 +1,21 @@
+{
+	"name": "nextcloud/usermetrics",
+	"description": "Per-user OpenMetrics / Prometheus exporter for Nextcloud",
+	"license": "AGPL-3.0-or-later",
+	"autoload": {
+		"psr-4": {
+			"OCA\\UserMetrics\\": "lib/"
+		}
+	},
+	"config": {
+		"optimize-autoloader": true,
+		"classmap-authoritative": true,
+		"platform": {
+			"php": "8.2"
+		},
+		"sort-packages": true
+	},
+	"scripts": {
+		"lint": "find . -name \\*.php -not -path './vendor/*' -print0 | xargs -0 -n1 php -l"
+	}
+}

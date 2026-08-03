@@ -1,0 +1,556 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * SPDX-FileCopyrightText: 2026 UserMetrics contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+namespace OCA\UserMetrics\Service;
+
+use OCA\UserMetrics\AppInfo\Application;
+use OCP\DB\QueryBuilder\IQueryBuilder;
+use OCP\Files\FileInfo;
+use OCP\Files\IMimeTypeLoader;
+use OCP\IAppConfig;
+use OCP\ICache;
+use OCP\ICacheFactory;
+use OCP\IDBConnection;
+use OCP\IUser;
+use OCP\IUserManager;
+use OCP\Share\IShare;
+use OCP\Util;
+use Psr\Log\LoggerInterface;
+use Throwable;
+
+/**
+ * Batches SQL queries for all users and caches the result for Prometheus scrapes.
+ *
+ * @phpstan-type UserRow array{
+ *   uid: string,
+ *   display_name: string,
+ *   backend: string,
+ *   enabled: bool,
+ *   has_email: bool,
+ *   storage_used_bytes: int|float,
+ *   trashbin_bytes: int|float,
+ *   quota_bytes: int|float,
+ *   free_bytes: int|float,
+ *   quota_usage_ratio: float,
+ *   last_login: int,
+ *   first_login: int,
+ *   shares: array<string, int>,
+ *   shares_received: int,
+ *   files: int,
+ *   folders: int,
+ *   groups: int,
+ *   auth_tokens: int,
+ *   two_factor_enabled: bool,
+ *   external_mounts: int,
+ * }
+ */
+class UserMetricsCollector {
+	public const SPACE_UNLIMITED = FileInfo::SPACE_UNLIMITED;
+
+	private const SHARE_TYPE_NAMES = [
+		IShare::TYPE_USER => 'user',
+		IShare::TYPE_GROUP => 'group',
+		IShare::TYPE_USERGROUP => 'usergroup',
+		IShare::TYPE_LINK => 'link',
+		IShare::TYPE_EMAIL => 'email',
+		IShare::TYPE_REMOTE => 'remote',
+		IShare::TYPE_CIRCLE => 'circle',
+		IShare::TYPE_GUEST => 'guest',
+		IShare::TYPE_REMOTE_GROUP => 'remote_group',
+		IShare::TYPE_ROOM => 'room',
+		IShare::TYPE_DECK => 'deck',
+		IShare::TYPE_DECK_USER => 'deck_user',
+		IShare::TYPE_SCIENCEMESH => 'sciencemesh',
+	];
+
+	private readonly ICache $cache;
+
+	public function __construct(
+		private IDBConnection $db,
+		private IUserManager $userManager,
+		private IMimeTypeLoader $mimeTypeLoader,
+		private IAppConfig $appConfig,
+		private LoggerInterface $logger,
+		ICacheFactory $cacheFactory,
+	) {
+		$this->cache = $cacheFactory->createDistributed('usermetrics');
+	}
+
+	/**
+	 * @return array{
+	 *   users: array<string, UserRow>,
+	 *   collected_at: int,
+	 *   duration_seconds: float,
+	 *   user_count: int,
+	 *   never_logged_in: int,
+	 *   enabled_count: int,
+	 *   disabled_count: int,
+	 * }
+	 */
+	public function getSnapshot(): array {
+		$ttl = $this->getCacheTtl();
+		$cached = $this->cache->get('snapshot');
+		if (is_array($cached)) {
+			return $cached;
+		}
+
+		$started = microtime(true);
+		$snapshot = $this->collect();
+		$snapshot['duration_seconds'] = microtime(true) - $started;
+		$snapshot['collected_at'] = time();
+
+		$this->cache->set('snapshot', $snapshot, $ttl);
+		return $snapshot;
+	}
+
+	/**
+	 * @return array{
+	 *   users: array<string, UserRow>,
+	 *   user_count: int,
+	 *   never_logged_in: int,
+	 *   enabled_count: int,
+	 *   disabled_count: int,
+	 * }
+	 */
+	private function collect(): array {
+		$users = $this->buildUserBase();
+		$this->enrichPreferences($users);
+		$this->enrichStorage($users);
+		$this->enrichShares($users);
+		$this->enrichGroups($users);
+		$this->enrichAuthTokens($users);
+		$this->enrichTwoFactor($users);
+		$this->enrichExternalMounts($users);
+
+		if ($this->appConfig->getValueBool(Application::APP_ID, 'collect_file_counts', true)) {
+			$this->enrichFileCounts($users);
+		}
+
+		$neverLoggedIn = 0;
+		$enabledCount = 0;
+		$disabledCount = 0;
+		foreach ($users as &$user) {
+			$user['free_bytes'] = $this->computeFreeBytes($user['quota_bytes'], $user['storage_used_bytes']);
+			$user['quota_usage_ratio'] = $this->computeUsageRatio($user['quota_bytes'], $user['storage_used_bytes']);
+			if ($user['last_login'] === 0) {
+				$neverLoggedIn++;
+			}
+			if ($user['enabled']) {
+				$enabledCount++;
+			} else {
+				$disabledCount++;
+			}
+		}
+		unset($user);
+
+		return [
+			'users' => $users,
+			'user_count' => count($users),
+			'never_logged_in' => $neverLoggedIn,
+			'enabled_count' => $enabledCount,
+			'disabled_count' => $disabledCount,
+		];
+	}
+
+	/**
+	 * @return array<string, UserRow>
+	 */
+	private function buildUserBase(): array {
+		$users = [];
+		$this->userManager->callForAllUsers(function (IUser $user) use (&$users): void {
+			$uid = $user->getUID();
+			$users[$uid] = $this->emptyRow(
+				$uid,
+				$user->getDisplayName(),
+				$user->getBackendClassName(),
+				$user->isEnabled(),
+				$user->getSystemEMailAddress() !== null && $user->getSystemEMailAddress() !== '',
+			);
+		});
+
+		// Ensure accounts that may not be returned by some backends still appear.
+		try {
+			$qb = $this->db->getQueryBuilder();
+			$result = $qb->select('uid')
+				->from('accounts')
+				->executeQuery();
+			while ($row = $result->fetch()) {
+				$uid = (string)$row['uid'];
+				if (!isset($users[$uid])) {
+					$users[$uid] = $this->emptyRow($uid, $uid, 'unknown', true, false);
+				}
+			}
+			$result->closeCursor();
+		} catch (Throwable $e) {
+			$this->logger->warning('usermetrics: failed to read accounts table', ['exception' => $e]);
+		}
+
+		return $users;
+	}
+
+	/**
+	 * @return UserRow
+	 */
+	private function emptyRow(string $uid, string $displayName, string $backend, bool $enabled, bool $hasEmail): array {
+		return [
+			'uid' => $uid,
+			'display_name' => $displayName,
+			'backend' => $backend,
+			'enabled' => $enabled,
+			'has_email' => $hasEmail,
+			'storage_used_bytes' => 0,
+			'trashbin_bytes' => 0,
+			'quota_bytes' => self::SPACE_UNLIMITED,
+			'free_bytes' => self::SPACE_UNLIMITED,
+			'quota_usage_ratio' => 0.0,
+			'last_login' => 0,
+			'first_login' => 0,
+			'shares' => [],
+			'shares_received' => 0,
+			'files' => 0,
+			'folders' => 0,
+			'groups' => 0,
+			'auth_tokens' => 0,
+			'two_factor_enabled' => false,
+			'external_mounts' => 0,
+		];
+	}
+
+	/**
+	 * @param array<string, UserRow> $users
+	 */
+	private function enrichPreferences(array &$users): void {
+		try {
+			$qb = $this->db->getQueryBuilder();
+			$result = $qb->select('userid', 'appid', 'configkey', 'configvalue')
+				->from('preferences')
+				->where($qb->expr()->orX(
+					$qb->expr()->andX(
+						$qb->expr()->eq('appid', $qb->createNamedParameter('login')),
+						$qb->expr()->in('configkey', $qb->createNamedParameter(['lastLogin', 'firstLogin'], IQueryBuilder::PARAM_STR_ARRAY)),
+					),
+					$qb->expr()->andX(
+						$qb->expr()->eq('appid', $qb->createNamedParameter('files')),
+						$qb->expr()->eq('configkey', $qb->createNamedParameter('quota')),
+					),
+					$qb->expr()->andX(
+						$qb->expr()->eq('appid', $qb->createNamedParameter('core')),
+						$qb->expr()->eq('configkey', $qb->createNamedParameter('enabled')),
+					),
+					$qb->expr()->andX(
+						$qb->expr()->eq('appid', $qb->createNamedParameter('settings')),
+						$qb->expr()->eq('configkey', $qb->createNamedParameter('email')),
+					),
+				))
+				->executeQuery();
+
+			$defaultQuota = $this->appConfig->getValueString('files', 'default_quota', 'none');
+			$quotaSet = [];
+
+			while ($row = $result->fetch()) {
+				$uid = (string)$row['userid'];
+				if (!isset($users[$uid])) {
+					continue;
+				}
+				$app = (string)$row['appid'];
+				$key = (string)$row['configkey'];
+				$value = (string)($row['configvalue'] ?? '');
+
+				if ($app === 'login' && $key === 'lastLogin') {
+					$users[$uid]['last_login'] = (int)$value;
+				} elseif ($app === 'login' && $key === 'firstLogin') {
+					$users[$uid]['first_login'] = (int)$value;
+				} elseif ($app === 'files' && $key === 'quota') {
+					$users[$uid]['quota_bytes'] = $this->parseQuotaBytes($value, $defaultQuota);
+					$quotaSet[$uid] = true;
+				} elseif ($app === 'core' && $key === 'enabled') {
+					$users[$uid]['enabled'] = $value !== 'false';
+				} elseif ($app === 'settings' && $key === 'email' && $value !== '') {
+					$users[$uid]['has_email'] = true;
+				}
+			}
+			$result->closeCursor();
+
+			$defaultBytes = $this->parseQuotaBytes('default', $defaultQuota);
+			foreach ($users as $uid => $_) {
+				if (!isset($quotaSet[$uid])) {
+					$users[$uid]['quota_bytes'] = $defaultBytes;
+				}
+			}
+		} catch (Throwable $e) {
+			$this->logger->warning('usermetrics: failed to read preferences', ['exception' => $e]);
+		}
+	}
+
+	private function parseQuotaBytes(string $quota, string $defaultQuota): int|float {
+		if ($quota === 'default') {
+			$quota = $defaultQuota;
+		}
+		if ($quota === 'none' || $quota === '') {
+			return self::SPACE_UNLIMITED;
+		}
+		$bytes = Util::computerFileSize($quota);
+		if ($bytes === false) {
+			return FileInfo::SPACE_UNKNOWN;
+		}
+		return $bytes;
+	}
+
+	/**
+	 * @param array<string, UserRow> $users
+	 */
+	private function enrichStorage(array &$users): void {
+		try {
+			$qb = $this->db->getQueryBuilder();
+			$result = $qb->select('m.user_id', 'f.path', 'f.size')
+				->from('mounts', 'm')
+				->innerJoin('m', 'filecache', 'f', $qb->expr()->andX(
+					$qb->expr()->eq('f.storage', 'm.storage_id'),
+					$qb->expr()->in('f.path', $qb->createNamedParameter(['files', 'files_trashbin'], IQueryBuilder::PARAM_STR_ARRAY)),
+				))
+				->where($qb->expr()->eq('m.mount_point', $qb->createNamedParameter('/')))
+				->andWhere($qb->expr()->isNotNull('m.user_id'))
+				->executeQuery();
+
+			while ($row = $result->fetch()) {
+				$uid = (string)$row['user_id'];
+				if (!isset($users[$uid])) {
+					continue;
+				}
+				$size = (float)$row['size'];
+				if ($size < 0) {
+					$size = 0;
+				}
+				if ((string)$row['path'] === 'files') {
+					$users[$uid]['storage_used_bytes'] = $size;
+				} elseif ((string)$row['path'] === 'files_trashbin') {
+					$users[$uid]['trashbin_bytes'] = $size;
+				}
+			}
+			$result->closeCursor();
+		} catch (Throwable $e) {
+			$this->logger->warning('usermetrics: failed to read storage usage', ['exception' => $e]);
+		}
+	}
+
+	/**
+	 * @param array<string, UserRow> $users
+	 */
+	private function enrichShares(array &$users): void {
+		try {
+			$qb = $this->db->getQueryBuilder();
+			$result = $qb->select('uid_owner', 'share_type', $qb->func()->count('*', 'cnt'))
+				->from('share')
+				->groupBy('uid_owner', 'share_type')
+				->executeQuery();
+
+			while ($row = $result->fetch()) {
+				$uid = (string)$row['uid_owner'];
+				if (!isset($users[$uid])) {
+					continue;
+				}
+				$type = self::SHARE_TYPE_NAMES[(int)$row['share_type']] ?? ('type_' . (int)$row['share_type']);
+				$users[$uid]['shares'][$type] = (int)$row['cnt'];
+			}
+			$result->closeCursor();
+		} catch (Throwable $e) {
+			$this->logger->warning('usermetrics: failed to read shares', ['exception' => $e]);
+		}
+
+		try {
+			$qb = $this->db->getQueryBuilder();
+			$result = $qb->select('share_with', $qb->func()->count('*', 'cnt'))
+				->from('share')
+				->where($qb->expr()->eq('share_type', $qb->createNamedParameter(IShare::TYPE_USER)))
+				->groupBy('share_with')
+				->executeQuery();
+
+			while ($row = $result->fetch()) {
+				$uid = (string)$row['share_with'];
+				if (!isset($users[$uid])) {
+					continue;
+				}
+				$users[$uid]['shares_received'] = (int)$row['cnt'];
+			}
+			$result->closeCursor();
+		} catch (Throwable $e) {
+			$this->logger->warning('usermetrics: failed to read received shares', ['exception' => $e]);
+		}
+	}
+
+	/**
+	 * @param array<string, UserRow> $users
+	 */
+	private function enrichFileCounts(array &$users): void {
+		try {
+			$dirMime = $this->mimeTypeLoader->getId('httpd/unix-directory');
+			$qb = $this->db->getQueryBuilder();
+			$result = $qb->select('m.user_id', 'f.mimetype', $qb->func()->count('*', 'cnt'))
+				->from('mounts', 'm')
+				->innerJoin('m', 'filecache', 'f', $qb->expr()->eq('f.storage', 'm.storage_id'))
+				->where($qb->expr()->eq('m.mount_point', $qb->createNamedParameter('/')))
+				->andWhere($qb->expr()->isNotNull('m.user_id'))
+				->andWhere($qb->expr()->like('f.path', $qb->createNamedParameter('files/%')))
+				->groupBy('m.user_id', 'f.mimetype')
+				->executeQuery();
+
+			while ($row = $result->fetch()) {
+				$uid = (string)$row['user_id'];
+				if (!isset($users[$uid])) {
+					continue;
+				}
+				$count = (int)$row['cnt'];
+				if ((int)$row['mimetype'] === $dirMime) {
+					$users[$uid]['folders'] += $count;
+				} else {
+					$users[$uid]['files'] += $count;
+				}
+			}
+			$result->closeCursor();
+		} catch (Throwable $e) {
+			$this->logger->warning('usermetrics: failed to count files', ['exception' => $e]);
+		}
+	}
+
+	/**
+	 * @param array<string, UserRow> $users
+	 */
+	private function enrichGroups(array &$users): void {
+		try {
+			$qb = $this->db->getQueryBuilder();
+			$result = $qb->select('uid', $qb->func()->count('*', 'cnt'))
+				->from('group_user')
+				->groupBy('uid')
+				->executeQuery();
+
+			while ($row = $result->fetch()) {
+				$uid = (string)$row['uid'];
+				if (!isset($users[$uid])) {
+					continue;
+				}
+				$users[$uid]['groups'] = (int)$row['cnt'];
+			}
+			$result->closeCursor();
+		} catch (Throwable $e) {
+			$this->logger->warning('usermetrics: failed to count groups', ['exception' => $e]);
+		}
+	}
+
+	/**
+	 * @param array<string, UserRow> $users
+	 */
+	private function enrichAuthTokens(array &$users): void {
+		try {
+			$qb = $this->db->getQueryBuilder();
+			$result = $qb->select('uid', $qb->func()->count('*', 'cnt'))
+				->from('authtoken')
+				->groupBy('uid')
+				->executeQuery();
+
+			while ($row = $result->fetch()) {
+				$uid = (string)$row['uid'];
+				if (!isset($users[$uid])) {
+					continue;
+				}
+				$users[$uid]['auth_tokens'] = (int)$row['cnt'];
+			}
+			$result->closeCursor();
+		} catch (Throwable $e) {
+			$this->logger->warning('usermetrics: failed to count auth tokens', ['exception' => $e]);
+		}
+	}
+
+	/**
+	 * @param array<string, UserRow> $users
+	 */
+	private function enrichTwoFactor(array &$users): void {
+		if (!$this->tableExists('twofactor_providers')) {
+			return;
+		}
+		try {
+			$qb = $this->db->getQueryBuilder();
+			$result = $qb->select('uid', $qb->func()->count('*', 'cnt'))
+				->from('twofactor_providers')
+				->where($qb->expr()->eq('enabled', $qb->createNamedParameter(1)))
+				->groupBy('uid')
+				->executeQuery();
+
+			while ($row = $result->fetch()) {
+				$uid = (string)$row['uid'];
+				if (!isset($users[$uid])) {
+					continue;
+				}
+				$users[$uid]['two_factor_enabled'] = ((int)$row['cnt']) > 0;
+			}
+			$result->closeCursor();
+		} catch (Throwable $e) {
+			$this->logger->warning('usermetrics: failed to read 2FA providers', ['exception' => $e]);
+		}
+	}
+
+	/**
+	 * @param array<string, UserRow> $users
+	 */
+	private function enrichExternalMounts(array &$users): void {
+		try {
+			$qb = $this->db->getQueryBuilder();
+			$result = $qb->select('user_id', $qb->func()->count('*', 'cnt'))
+				->from('mounts')
+				->where($qb->expr()->isNotNull('user_id'))
+				->andWhere($qb->expr()->neq('mount_point', $qb->createNamedParameter('/')))
+				->groupBy('user_id')
+				->executeQuery();
+
+			while ($row = $result->fetch()) {
+				$uid = (string)$row['user_id'];
+				if (!isset($users[$uid])) {
+					continue;
+				}
+				$users[$uid]['external_mounts'] = (int)$row['cnt'];
+			}
+			$result->closeCursor();
+		} catch (Throwable $e) {
+			$this->logger->warning('usermetrics: failed to count external mounts', ['exception' => $e]);
+		}
+	}
+
+	private function computeFreeBytes(int|float $quota, int|float $used): int|float {
+		if ($quota < 0) {
+			return $quota;
+		}
+		return max(0, $quota - $used);
+	}
+
+	private function computeUsageRatio(int|float $quota, int|float $used): float {
+		if ($quota <= 0) {
+			return 0.0;
+		}
+		return min(1.0, $used / $quota);
+	}
+
+	private function tableExists(string $table): bool {
+		try {
+			return $this->db->tableExists($table);
+		} catch (Throwable) {
+			return false;
+		}
+	}
+
+	private function getCacheTtl(): int {
+		$ttl = $this->appConfig->getValueInt(Application::APP_ID, 'cache_ttl', 300);
+		return max(30, $ttl);
+	}
+
+	/**
+	 * @return array<int, string>
+	 */
+	public static function shareTypeNames(): array {
+		return self::SHARE_TYPE_NAMES;
+	}
+}

@@ -1,0 +1,49 @@
+<?xml version="1.0"?>
+<!--
+  - SPDX-FileCopyrightText: 2026 UserMetrics contributors
+  - SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+<info xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	  xsi:noNamespaceSchemaLocation="https://apps.nextcloud.com/schema/apps/info.xsd">
+	<id>usermetrics</id>
+	<name>User Metrics</name>
+	<summary>Export per-user metrics in OpenMetrics / Prometheus format</summary>
+	<description><![CDATA[Collects detailed per-user statistics (storage usage, quota, shares, last login, files, groups, 2FA, auth tokens, and more) and exposes them on Nextcloud's native `/metrics` endpoint in OpenMetrics (Prometheus) format.
+
+Requires Nextcloud 33+ (native OpenMetrics API).]]></description>
+	<version>1.0.0</version>
+	<licence>agpl</licence>
+	<author mail="admin@example.com">UserMetrics contributors</author>
+	<namespace>UserMetrics</namespace>
+	<category>monitoring</category>
+	<category>tools</category>
+	<bugs>https://github.com/nextcloud/server/issues</bugs>
+
+	<dependencies>
+		<nextcloud min-version="33" max-version="34"/>
+	</dependencies>
+
+	<openmetrics>
+		<exporter>OCA\UserMetrics\OpenMetrics\UserStorageUsedBytes</exporter>
+		<exporter>OCA\UserMetrics\OpenMetrics\UserQuotaBytes</exporter>
+		<exporter>OCA\UserMetrics\OpenMetrics\UserFreeBytes</exporter>
+		<exporter>OCA\UserMetrics\OpenMetrics\UserQuotaUsageRatio</exporter>
+		<exporter>OCA\UserMetrics\OpenMetrics\UserLastLoginTimestamp</exporter>
+		<exporter>OCA\UserMetrics\OpenMetrics\UserFirstLoginTimestamp</exporter>
+		<exporter>OCA\UserMetrics\OpenMetrics\UserEnabled</exporter>
+		<exporter>OCA\UserMetrics\OpenMetrics\UserHasEmail</exporter>
+		<exporter>OCA\UserMetrics\OpenMetrics\UserBackendInfo</exporter>
+		<exporter>OCA\UserMetrics\OpenMetrics\UserShares</exporter>
+		<exporter>OCA\UserMetrics\OpenMetrics\UserSharesReceived</exporter>
+		<exporter>OCA\UserMetrics\OpenMetrics\UserFiles</exporter>
+		<exporter>OCA\UserMetrics\OpenMetrics\UserFolders</exporter>
+		<exporter>OCA\UserMetrics\OpenMetrics\UserGroups</exporter>
+		<exporter>OCA\UserMetrics\OpenMetrics\UserAuthTokens</exporter>
+		<exporter>OCA\UserMetrics\OpenMetrics\UserTwoFactorEnabled</exporter>
+		<exporter>OCA\UserMetrics\OpenMetrics\UserExternalMounts</exporter>
+		<exporter>OCA\UserMetrics\OpenMetrics\UserTrashbinBytes</exporter>
+		<exporter>OCA\UserMetrics\OpenMetrics\UsersTotal</exporter>
+		<exporter>OCA\UserMetrics\OpenMetrics\UsersNeverLoggedIn</exporter>
+		<exporter>OCA\UserMetrics\OpenMetrics\CollectorInfo</exporter>
+	</openmetrics>
+</info>
