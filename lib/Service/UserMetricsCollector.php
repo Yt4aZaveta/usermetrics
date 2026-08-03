@@ -314,7 +314,10 @@ class UserMetricsCollector {
 					$qb->expr()->eq('f.storage', 'm.storage_id'),
 					$qb->expr()->in('f.path', $qb->createNamedParameter(['files', 'files_trashbin'], IQueryBuilder::PARAM_STR_ARRAY)),
 				))
-				->where($qb->expr()->eq('m.mount_point', $qb->createNamedParameter('/')))
+				->where($qb->expr()->eq(
+					'm.mount_point',
+					$qb->createFunction("CONCAT('/', `m`.`user_id`, '/')")
+				))
 				->andWhere($qb->expr()->isNotNull('m.user_id'))
 				->executeQuery();
 
@@ -394,7 +397,10 @@ class UserMetricsCollector {
 			$result = $qb->select('m.user_id', 'f.mimetype', $qb->func()->count('*', 'cnt'))
 				->from('mounts', 'm')
 				->innerJoin('m', 'filecache', 'f', $qb->expr()->eq('f.storage', 'm.storage_id'))
-				->where($qb->expr()->eq('m.mount_point', $qb->createNamedParameter('/')))
+				->where($qb->expr()->eq(
+					'm.mount_point',
+					$qb->createFunction("CONCAT('/', `m`.`user_id`, '/')")
+				))
 				->andWhere($qb->expr()->isNotNull('m.user_id'))
 				->andWhere($qb->expr()->like('f.path', $qb->createNamedParameter('files/%')))
 				->groupBy('m.user_id', 'f.mimetype')
@@ -503,7 +509,10 @@ class UserMetricsCollector {
 			$result = $qb->select('user_id', $qb->func()->count('*', 'cnt'))
 				->from('mounts')
 				->where($qb->expr()->isNotNull('user_id'))
-				->andWhere($qb->expr()->neq('mount_point', $qb->createNamedParameter('/')))
+				->andWhere($qb->expr()->neq(
+					'mount_point',
+					$qb->createFunction("CONCAT('/', `user_id`, '/')")
+				))
 				->groupBy('user_id')
 				->executeQuery();
 
