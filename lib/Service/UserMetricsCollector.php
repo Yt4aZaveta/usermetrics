@@ -163,6 +163,109 @@ class UserMetricsCollector {
 	 * @return array<string, UserRow>
 	 */
 	private function buildUserBase(): array {
+		$source = $this->appConfig->getValueString(Application::APP_ID, 'user_source', 'accounts');
+		if ($source === 'backends') {
+			return $this->buildUserBaseFromBackends();
+		}
+
+		$users = $this->buildUserBaseFromAccounts();
+		if ($users === []) {
+			// Accounts table empty or unreadable, fall back to backend enumeration.
+			return $this->buildUserBaseFromBackends();
+		}
+		return $users;
+	}
+
+	/**
+	 * Build the user list from local database tables only.
+	 *
+	 * This never contacts user backends, so scrapes stay cheap and do not
+	 * hit external services like LDAP. Every user known to Nextcloud has a
+	 * row in oc_accounts (created on first login or account sync).
+	 *
+	 * @return array<string, UserRow>
+	 */
+	private function buildUserBaseFromAccounts(): array {
+		$users = [];
+		try {
+			$backendByUid = $this->loadBackendMap();
+
+			$qb = $this->db->getQueryBuilder();
+			$result = $qb->select('uid', 'data')
+				->from('accounts')
+				->executeQuery();
+			while ($row = $result->fetch()) {
+				$uid = (string)$row['uid'];
+				$data = json_decode((string)($row['data'] ?? ''), true);
+				$displayName = '';
+				$email = '';
+				if (is_array($data)) {
+					$displayName = (string)($data['displayname']['value'] ?? '');
+					$email = (string)($data['email']['value'] ?? '');
+				}
+				$users[$uid] = $this->emptyRow(
+					$uid,
+					$displayName !== '' ? $displayName : $uid,
+					$backendByUid[$uid] ?? 'unknown',
+					true,
+					$email !== '',
+				);
+			}
+			$result->closeCursor();
+		} catch (Throwable $e) {
+			$this->logger->warning('usermetrics: failed to read accounts table', ['exception' => $e]);
+		}
+
+		return $users;
+	}
+
+	/**
+	 * Detect user backends from their mapping tables without backend calls.
+	 *
+	 * @return array<string, string> uid => backend name
+	 */
+	private function loadBackendMap(): array {
+		$map = [];
+		try {
+			$qb = $this->db->getQueryBuilder();
+			$result = $qb->select('uid')
+				->from('users')
+				->executeQuery();
+			while ($row = $result->fetch()) {
+				$map[(string)$row['uid']] = 'Database';
+			}
+			$result->closeCursor();
+		} catch (Throwable $e) {
+			$this->logger->warning('usermetrics: failed to read users table', ['exception' => $e]);
+		}
+
+		if ($this->tableExists('ldap_user_mapping')) {
+			try {
+				$qb = $this->db->getQueryBuilder();
+				$result = $qb->select('owncloud_name')
+					->from('ldap_user_mapping')
+					->executeQuery();
+				while ($row = $result->fetch()) {
+					$map[(string)$row['owncloud_name']] = 'LDAP';
+				}
+				$result->closeCursor();
+			} catch (Throwable $e) {
+				$this->logger->warning('usermetrics: failed to read LDAP user mapping', ['exception' => $e]);
+			}
+		}
+
+		return $map;
+	}
+
+	/**
+	 * Build the user list by enumerating user backends.
+	 *
+	 * More accurate for exotic backends that do not populate oc_accounts,
+	 * but expensive with LDAP: every snapshot triggers a directory search.
+	 *
+	 * @return array<string, UserRow>
+	 */
+	private function buildUserBaseFromBackends(): array {
 		$users = [];
 		$this->userManager->callForAllUsers(function (IUser $user) use (&$users): void {
 			$uid = $user->getUID();

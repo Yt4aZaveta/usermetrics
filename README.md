@@ -123,6 +123,7 @@ App config keys (`occ config:app:set usermetrics …`):
 |-----|---------|-------------|
 | `cache_ttl` | `300` | Snapshot cache TTL in seconds (min 30) |
 | `collect_file_counts` | `true` | Count files/folders (can be expensive on huge instances) |
+| `user_source` | `accounts` | `accounts`: list users from local DB tables only (safe with LDAP). `backends`: enumerate user backends (may query LDAP on every snapshot) |
 
 ```bash
 sudo -u www-data php occ config:app:set usermetrics cache_ttl --value=600
@@ -137,6 +138,17 @@ To skip specific exporters entirely (core Nextcloud setting):
   'OCA\\UserMetrics\\OpenMetrics\\UserFolders',
 ],
 ```
+
+## LDAP and other external user backends
+
+With the default `user_source = accounts`, scrapes never contact the LDAP server: the user list, display names and emails are read from the local `oc_accounts` table, and the backend (`Database` / `LDAP`) is detected from the `oc_ldap_user_mapping` table. All other metrics (logins, shares, storage, groups, tokens, 2FA) come from local Nextcloud tables regardless of the auth backend.
+
+Notes:
+
+- LDAP users appear in metrics after their first login or an account sync (`occ user:sync-account-data`).
+- Storage and file counts are 0 until a user logs in for the first time (their home is not created yet).
+- Users removed from LDAP keep being exported until you clean remnants (`occ ldap:show-remnants`).
+- `usermetrics_user_backend_info` carries `backend` and `display_name` labels, which helps when LDAP user IDs are UUIDs.
 
 ## How it works
 
