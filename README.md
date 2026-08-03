@@ -10,24 +10,22 @@ Requires **Nextcloud 33–34** (OpenMetrics API introduced in 33).
 2. Extract and enable:
 
 ```bash
-cd /path/to/nextcloud/custom_apps
-sudo -u www-data tar xzf /path/to/usermetrics-1.0.0.tar.gz
-sudo -u www-data php /path/to/nextcloud/occ app:enable usermetrics
+sudo -u www-data tar xzf usermetrics-1.0.0.tar.gz -C /var/www/nextcloud/custom_apps
+sudo -u www-data php /var/www/nextcloud/occ app:enable usermetrics
 ```
 
 3. Confirm:
 
 ```bash
-sudo -u www-data php /path/to/nextcloud/occ app:list | grep usermetrics
+sudo -u www-data php /var/www/nextcloud/occ app:list | grep usermetrics
 curl -s http://127.0.0.1/metrics | grep usermetrics
 ```
 
 ### Install from git
 
 ```bash
-cd /path/to/nextcloud/custom_apps
-git clone https://github.com/Yt4aZaveta/usermetrics.git usermetrics
-sudo -u www-data php /path/to/nextcloud/occ app:enable usermetrics
+sudo -u www-data git clone https://github.com/Yt4aZaveta/usermetrics.git /var/www/nextcloud/custom_apps/usermetrics
+sudo -u www-data php /var/www/nextcloud/occ app:enable usermetrics
 ```
 
 ## Endpoint
