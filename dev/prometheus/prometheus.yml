@@ -8,4 +8,4 @@ scrape_configs:
     static_configs:
       - targets: ["nextcloud:80"]
         labels:
-          instance: nextcloud
+          instance: nc-s3-backup-test

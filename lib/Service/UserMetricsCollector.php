@@ -504,21 +504,37 @@ class UserMetricsCollector {
 	}
 
 	/**
+	 * Sum file sizes under home files/ and files_trashbin/.
+	 *
+	 * Prefer SUM over the cached directory-node size: with primary object
+	 * stores (S3) parent folder sizes are often left at 0 even when children
+	 * have correct sizes.
+	 *
 	 * @param array<string, UserRow> $users
 	 */
 	private function enrichStorage(array &$users): void {
+		$this->sumHomeBytes($users, 'files/%', 'storage_used_bytes', 'storage usage');
+		$this->sumHomeBytes($users, 'files_trashbin/%', 'trashbin_bytes', 'trashbin usage');
+	}
+
+	/**
+	 * @param array<string, UserRow> $users
+	 * @param 'storage_used_bytes'|'trashbin_bytes' $targetKey
+	 */
+	private function sumHomeBytes(array &$users, string $pathLike, string $targetKey, string $logLabel): void {
 		try {
-			$filesHash = md5('files');
-			$trashHash = md5('files_trashbin');
+			$dirMime = $this->mimeTypeLoader->getId('httpd/unix-directory');
 			$qb = $this->db->getQueryBuilder();
-			$result = $qb->select('m.user_id', 'f.path_hash', 'f.size')
+			$result = $qb->select('m.user_id')
+				->selectAlias($qb->func()->sum('f.size'), 'total')
 				->from('mounts', 'm')
-				->innerJoin('m', 'filecache', 'f', $qb->expr()->andX(
-					$qb->expr()->eq('f.storage', 'm.storage_id'),
-					$qb->expr()->in('f.path_hash', $qb->createNamedParameter([$filesHash, $trashHash], IQueryBuilder::PARAM_STR_ARRAY)),
-				))
+				->innerJoin('m', 'filecache', 'f', $qb->expr()->eq('f.storage', 'm.storage_id'))
 				->where($qb->expr()->eq('m.mount_point', $this->homeMountPoint($qb)))
 				->andWhere($qb->expr()->isNotNull('m.user_id'))
+				->andWhere($qb->expr()->like('f.path', $qb->createNamedParameter($pathLike)))
+				->andWhere($qb->expr()->neq('f.mimetype', $qb->createNamedParameter($dirMime, IQueryBuilder::PARAM_INT)))
+				->andWhere($qb->expr()->gte('f.size', $qb->createNamedParameter(0, IQueryBuilder::PARAM_INT)))
+				->groupBy('m.user_id')
 				->executeQuery();
 
 			while ($row = $result->fetch()) {
@@ -526,20 +542,11 @@ class UserMetricsCollector {
 				if (!isset($users[$uid])) {
 					continue;
 				}
-				$size = (float)$row['size'];
-				if ($size < 0) {
-					$size = 0;
-				}
-				$pathHash = (string)$row['path_hash'];
-				if ($pathHash === $filesHash) {
-					$users[$uid]['storage_used_bytes'] = $size;
-				} elseif ($pathHash === $trashHash) {
-					$users[$uid]['trashbin_bytes'] = $size;
-				}
+				$users[$uid][$targetKey] = max(0.0, (float)$row['total']);
 			}
 			$result->closeCursor();
 		} catch (Throwable $e) {
-			$this->logger->warning('usermetrics: failed to read storage usage', ['exception' => $e]);
+			$this->logger->warning('usermetrics: failed to read ' . $logLabel, ['exception' => $e]);
 		}
 	}
 
