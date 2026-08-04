@@ -22,7 +22,6 @@ use OCP\IUser;
 use OCP\IUserManager;
 use OCP\Share\IShare;
 use OCP\Util;
-use Psr\Log\LoggerInterface;
 use Throwable;
 
 /**
@@ -77,7 +76,7 @@ class UserMetricsCollector {
 		private IUserManager $userManager,
 		private IMimeTypeLoader $mimeTypeLoader,
 		private IAppConfig $appConfig,
-		private LoggerInterface $logger,
+		private FileLogger $logger,
 		ICacheFactory $cacheFactory,
 	) {
 		$this->cache = $cacheFactory->createDistributed('usermetrics');
@@ -98,15 +97,33 @@ class UserMetricsCollector {
 		$ttl = $this->getCacheTtl();
 		$cached = $this->cache->get('snapshot');
 		if (is_array($cached)) {
+			$this->logger->debug('Returning cached snapshot', [
+				'users' => $cached['user_count'] ?? count($cached['users'] ?? []),
+				'ttl' => $ttl,
+			]);
 			return $cached;
 		}
 
+		$this->logger->debug('Collecting fresh user metrics snapshot');
 		$started = microtime(true);
-		$snapshot = $this->collect();
+		try {
+			$snapshot = $this->collect();
+		} catch (Throwable $e) {
+			$this->logger->critical('Snapshot collection failed', ['exception' => $e]);
+			throw $e;
+		}
 		$snapshot['duration_seconds'] = microtime(true) - $started;
 		$snapshot['collected_at'] = time();
 
 		$this->cache->set('snapshot', $snapshot, $ttl);
+		$this->logger->info('Snapshot collected', [
+			'users' => $snapshot['user_count'],
+			'enabled' => $snapshot['enabled_count'],
+			'disabled' => $snapshot['disabled_count'],
+			'never_logged_in' => $snapshot['never_logged_in'],
+			'duration_seconds' => round($snapshot['duration_seconds'], 4),
+			'cache_ttl' => $ttl,
+		]);
 		return $snapshot;
 	}
 
@@ -120,7 +137,12 @@ class UserMetricsCollector {
 	 * }
 	 */
 	private function collect(): array {
+		$userSource = $this->appConfig->getValueString(Application::APP_ID, 'user_source', 'accounts');
+		$this->logger->debug('Building user base', ['user_source' => $userSource]);
+
 		$users = $this->buildUserBase();
+		$this->logger->debug('User base ready', ['users' => count($users)]);
+
 		$this->enrichPreferences($users);
 		$this->enrichStorage($users);
 		$this->enrichShares($users);
@@ -131,6 +153,8 @@ class UserMetricsCollector {
 
 		if ($this->appConfig->getValueBool(Application::APP_ID, 'collect_file_counts', true)) {
 			$this->enrichFileCounts($users);
+		} else {
+			$this->logger->debug('Skipping file/folder counts (collect_file_counts=false)');
 		}
 
 		$neverLoggedIn = 0;

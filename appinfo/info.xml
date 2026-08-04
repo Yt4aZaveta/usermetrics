@@ -11,7 +11,7 @@
 	<description><![CDATA[Collects detailed per-user statistics (storage usage, quota, shares, last login, files, groups, 2FA, auth tokens, and more) and exposes them on Nextcloud's native `/metrics` endpoint in OpenMetrics (Prometheus) format.
 
 Requires Nextcloud 33+ (native OpenMetrics API).]]></description>
-	<version>1.1.0</version>
+	<version>1.2.0</version>
 	<licence>agpl</licence>
 	<author mail="admin@example.com">UserMetrics contributors</author>
 	<namespace>UserMetrics</namespace>
@@ -24,6 +24,10 @@ Requires Nextcloud 33+ (native OpenMetrics API).]]></description>
 	<dependencies>
 		<nextcloud min-version="33" max-version="34"/>
 	</dependencies>
+
+	<commands>
+		<command>OCA\UserMetrics\Command\ConfigureLogging</command>
+	</commands>
 
 	<openmetrics>
 		<exporter>OCA\UserMetrics\OpenMetrics\UserStorageUsedBytes</exporter>

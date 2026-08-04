@@ -126,11 +126,47 @@ App config keys (`occ config:app:set usermetrics …`):
 | `cache_ttl` | `300` | Snapshot cache TTL in seconds (min 30) |
 | `collect_file_counts` | `true` | Count files/folders (can be expensive on huge instances) |
 | `user_source` | `accounts` | `accounts`: list users from local DB tables only (safe with LDAP). `backends`: enumerate user backends (may query LDAP on every snapshot) |
+| `log_file` | `{datadirectory}/usermetrics.log` | Absolute path to the app log file |
+| `log_level` | `info` | Minimum level: `debug`, `info`, `warning`, `critical` |
 
 ```bash
-sudo -u www-data php occ config:app:set usermetrics cache_ttl --value=600
-sudo -u www-data php occ config:app:set usermetrics collect_file_counts --value=false
+sudo -u www-data php /var/www/nextcloud/occ config:app:set usermetrics cache_ttl --value=600
+sudo -u www-data php /var/www/nextcloud/occ config:app:set usermetrics collect_file_counts --value=false
 ```
+
+### Logging
+
+By default the app writes to `/var/www/nextcloud/data/usermetrics.log` (actually `{datadirectory}/usermetrics.log`). Levels: `debug` < `info` < `warning` < `critical`.
+
+Show or change settings:
+
+```bash
+# show current path and level
+sudo -u www-data php /var/www/nextcloud/occ usermetrics:logging
+
+# change level
+sudo -u www-data php /var/www/nextcloud/occ usermetrics:logging --level=debug
+
+# change path
+sudo -u www-data php /var/www/nextcloud/occ usermetrics:logging --file=/var/log/nextcloud/usermetrics.log
+
+# reset path to default
+sudo -u www-data php /var/www/nextcloud/occ usermetrics:logging --file=
+
+# same via generic config API
+sudo -u www-data php /var/www/nextcloud/occ config:app:set usermetrics log_level --value=warning
+sudo -u www-data php /var/www/nextcloud/occ config:app:set usermetrics log_file --value=/var/log/nextcloud/usermetrics.log
+```
+
+Logrotate example (uses `copytruncate`, safe while Nextcloud keeps the file open):
+
+```bash
+sudo cp /var/www/nextcloud/custom_apps/usermetrics/logrotate/usermetrics /etc/logrotate.d/usermetrics
+# edit the path inside if you changed log_file
+sudo logrotate -d /etc/logrotate.d/usermetrics
+```
+
+Warnings and criticals are also mirrored to the main Nextcloud log.
 
 To skip specific exporters entirely (core Nextcloud setting):
 

@@ -1,0 +1,19 @@
+# Example logrotate config for the usermetrics Nextcloud app.
+#
+# Install:
+#   sudo cp logrotate/usermetrics /etc/logrotate.d/usermetrics
+#
+# Adjust the path if you changed it with:
+#   sudo -u www-data php /var/www/nextcloud/occ usermetrics:logging
+
+/var/www/nextcloud/data/usermetrics.log {
+	weekly
+	rotate 8
+	compress
+	delaycompress
+	missingok
+	notifempty
+	copytruncate
+	create 0640 www-data www-data
+	su www-data www-data
+}
