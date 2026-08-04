@@ -1,63 +1,50 @@
 # User Metrics for Nextcloud
 
+[English](README.md) | [Русский](README.ru.md)
+
+![Version](https://img.shields.io/github/v/release/Yt4aZaveta/usermetrics?label=version)
+![License](https://img.shields.io/github/license/Yt4aZaveta/usermetrics)
+
 Nextcloud app that exports **per-user** statistics on the native OpenMetrics endpoint `/metrics` (Prometheus-compatible).
 
-Requires **Nextcloud 33–34** (OpenMetrics API introduced in 33).
+Current release: **v1.2.0**. Requires **Nextcloud 33–34** (OpenMetrics API introduced in 33).
 
-## Install from release (recommended)
+## Requirements
 
-Run `occ` and own app files as the **same user that runs PHP** for Nextcloud (not root):
+| Component | Requirement |
+| --- | --- |
+| Nextcloud | 33 – 34 |
+| PHP | as required by the Nextcloud version |
+| Database | MySQL/MariaDB, PostgreSQL, or SQLite |
+| Scraper | Prometheus (or any OpenMetrics client) |
 
-- Debian/Ubuntu + Apache: usually `www-data`
-- RHEL/Alma/Rocky + nginx/php-fpm: usually `nginx`
+`occ` commands and app file ownership belong to the PHP-FPM user. Examples below use **`nginx`**; on Debian/Ubuntu with Apache this is often `www-data` — substitute yours.
+
+## Installation
+
+Download the app tarball from the [latest release](https://github.com/Yt4aZaveta/usermetrics/releases/latest) and unpack it into the apps directory (`apps` or `custom_apps`):
 
 ```bash
-# set once for the rest of this guide
-export NEXTCLOUD_USER=nginx   # or: www-data
+cd /var/www/nextcloud/custom_apps
+sudo tar -xzf ~/usermetrics-1.2.0.tar.gz   # filename as in the release
+sudo chown -R nginx:nginx usermetrics
+
+sudo -u nginx php /var/www/nextcloud/occ app:enable usermetrics
 ```
 
-1. Download the latest `usermetrics-*.tar.gz` from https://github.com/Yt4aZaveta/usermetrics/releases/latest  
-2. Extract and enable:
+Confirm:
 
 ```bash
-sudo -u "$NEXTCLOUD_USER" tar xzf usermetrics-1.2.0.tar.gz -C /var/www/nextcloud/custom_apps
-sudo -u "$NEXTCLOUD_USER" php /var/www/nextcloud/occ app:enable usermetrics
-```
-
-If you unpacked as root, fix ownership so PHP can read the app and write its log:
-
-```bash
-sudo chown -R "$NEXTCLOUD_USER:$NEXTCLOUD_USER" /var/www/nextcloud/custom_apps/usermetrics
-```
-
-3. Confirm:
-
-```bash
-sudo -u "$NEXTCLOUD_USER" php /var/www/nextcloud/occ app:list | grep usermetrics
+sudo -u nginx php /var/www/nextcloud/occ app:list | grep usermetrics
 curl -s http://127.0.0.1/metrics | grep usermetrics
 ```
 
 ### Install from git
 
 ```bash
-sudo -u "$NEXTCLOUD_USER" git clone https://github.com/Yt4aZaveta/usermetrics.git /var/www/nextcloud/custom_apps/usermetrics
-sudo -u "$NEXTCLOUD_USER" php /var/www/nextcloud/occ app:enable usermetrics
+sudo -u nginx git clone https://github.com/Yt4aZaveta/usermetrics.git /var/www/nextcloud/custom_apps/usermetrics
+sudo -u nginx php /var/www/nextcloud/occ app:enable usermetrics
 ```
-
-## Grafana dashboard
-
-Import [`grafana/dashboard.json`](grafana/dashboard.json):
-
-1. Grafana → **Dashboards → New → Import**
-2. Upload the file (or paste its contents)
-3. Pick your Prometheus datasource
-
-The dashboard has:
-
-- **Server overview** — users, storage, shares, top consumers, inactivity, quota usage
-- **User detail** — switch the **User** dropdown for per-user stats
-
-Prometheus must scrape Nextcloud `/metrics` (metric names start with `nextcloud_usermetrics_`).
 
 ## Endpoint
 
@@ -90,9 +77,24 @@ scrape_configs:
       - targets: ['cloud.example.com']
 ```
 
+Metric names start with `nextcloud_usermetrics_` (core exporter adds the `nextcloud_` prefix).
+
+## Grafana dashboard
+
+Import [`grafana/dashboard.json`](grafana/dashboard.json):
+
+1. Grafana → **Dashboards → New → Import**
+2. Upload the file (or paste its contents)
+3. Pick your Prometheus datasource
+
+The dashboard has:
+
+- **Server overview** — users, storage, shares, top consumers, inactivity, quota usage
+- **User detail** — switch the **User** dropdown for per-user stats
+
 ## Exported metrics
 
-All names are prefixed with `nextcloud_` by the core exporter.
+All names below are as registered by the app; Prometheus sees them with a `nextcloud_` prefix.
 
 | Metric | Labels | Description |
 |--------|--------|-------------|
@@ -148,43 +150,9 @@ App config keys (`occ config:app:set usermetrics …`):
 | `log_level` | `info` | Minimum level: `debug`, `info`, `warning`, `critical` |
 
 ```bash
-sudo -u "$NEXTCLOUD_USER" php /var/www/nextcloud/occ config:app:set usermetrics cache_ttl --value=600
-sudo -u "$NEXTCLOUD_USER" php /var/www/nextcloud/occ config:app:set usermetrics collect_file_counts --value=false
+sudo -u nginx php /var/www/nextcloud/occ config:app:set usermetrics cache_ttl --value=600
+sudo -u nginx php /var/www/nextcloud/occ config:app:set usermetrics collect_file_counts --value=false
 ```
-
-### Logging
-
-By default the app writes to `{datadirectory}/usermetrics.log` (e.g. `/var/www/nextcloud/data/usermetrics.log`). That directory must be writable by the PHP user (`nginx` / `www-data`). Levels: `debug` < `info` < `warning` < `critical`.
-
-Show or change settings:
-
-```bash
-# show current path and level
-sudo -u "$NEXTCLOUD_USER" php /var/www/nextcloud/occ usermetrics:logging
-
-# change level
-sudo -u "$NEXTCLOUD_USER" php /var/www/nextcloud/occ usermetrics:logging --level=debug
-
-# change path
-sudo -u "$NEXTCLOUD_USER" php /var/www/nextcloud/occ usermetrics:logging --file=/var/log/nextcloud/usermetrics.log
-
-# reset path to default
-sudo -u "$NEXTCLOUD_USER" php /var/www/nextcloud/occ usermetrics:logging --file=
-
-# same via generic config API
-sudo -u "$NEXTCLOUD_USER" php /var/www/nextcloud/occ config:app:set usermetrics log_level --value=warning
-sudo -u "$NEXTCLOUD_USER" php /var/www/nextcloud/occ config:app:set usermetrics log_file --value=/var/log/nextcloud/usermetrics.log
-```
-
-Logrotate example (uses `copytruncate`, safe while Nextcloud keeps the file open). In `logrotate/usermetrics` set `create` / `su` to your PHP user (`nginx nginx` or `www-data www-data`):
-
-```bash
-sudo cp /var/www/nextcloud/custom_apps/usermetrics/logrotate/usermetrics /etc/logrotate.d/usermetrics
-# edit the path and user/group inside if needed
-sudo logrotate -d /etc/logrotate.d/usermetrics
-```
-
-Warnings and criticals are also mirrored to the main Nextcloud log.
 
 To skip specific exporters entirely (core Nextcloud setting):
 
@@ -193,6 +161,32 @@ To skip specific exporters entirely (core Nextcloud setting):
   'OCA\\UserMetrics\\OpenMetrics\\UserFiles',
   'OCA\\UserMetrics\\OpenMetrics\\UserFolders',
 ],
+```
+
+### Logging
+
+By default the app writes to `{datadirectory}/usermetrics.log` (usually `/var/www/nextcloud/data/usermetrics.log`). That directory must be writable by the PHP user. Levels: `debug` < `info` < `warning` < `critical`. Warnings and criticals are also mirrored to the main Nextcloud log.
+
+```bash
+# show current path and level
+sudo -u nginx php /var/www/nextcloud/occ usermetrics:logging
+
+# change level
+sudo -u nginx php /var/www/nextcloud/occ usermetrics:logging --level=debug
+
+# change path
+sudo -u nginx php /var/www/nextcloud/occ usermetrics:logging --file=/var/log/nextcloud/usermetrics.log
+
+# reset path to default
+sudo -u nginx php /var/www/nextcloud/occ usermetrics:logging --file=
+```
+
+Logrotate example (uses `copytruncate`, safe while Nextcloud keeps the file open). In `logrotate/usermetrics` set `create` / `su` to your PHP user (`nginx nginx` or `www-data www-data`):
+
+```bash
+sudo cp /var/www/nextcloud/custom_apps/usermetrics/logrotate/usermetrics /etc/logrotate.d/usermetrics
+# edit the path and user/group inside if needed
+sudo logrotate -d /etc/logrotate.d/usermetrics
 ```
 
 ## LDAP and other external user backends
@@ -215,4 +209,4 @@ Notes:
 
 ## License
 
-AGPL-3.0-or-later
+AGPL-3.0-or-later. See [LICENSE](LICENSE).
