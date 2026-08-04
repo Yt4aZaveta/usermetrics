@@ -31,6 +31,7 @@ Requires Nextcloud 33+ (native OpenMetrics API).]]></description>
 
 	<openmetrics>
 		<exporter>OCA\UserMetrics\OpenMetrics\UserStorageUsedBytes</exporter>
+		<exporter>OCA\UserMetrics\OpenMetrics\UserStorageUnscannedFiles</exporter>
 		<exporter>OCA\UserMetrics\OpenMetrics\UserQuotaBytes</exporter>
 		<exporter>OCA\UserMetrics\OpenMetrics\UserFreeBytes</exporter>
 		<exporter>OCA\UserMetrics\OpenMetrics\UserQuotaUsageRatio</exporter>
@@ -51,5 +52,6 @@ Requires Nextcloud 33+ (native OpenMetrics API).]]></description>
 		<exporter>OCA\UserMetrics\OpenMetrics\UsersTotal</exporter>
 		<exporter>OCA\UserMetrics\OpenMetrics\UsersNeverLoggedIn</exporter>
 		<exporter>OCA\UserMetrics\OpenMetrics\CollectorInfo</exporter>
+		<exporter>OCA\UserMetrics\OpenMetrics\CollectorErrors</exporter>
 	</openmetrics>
 </info>

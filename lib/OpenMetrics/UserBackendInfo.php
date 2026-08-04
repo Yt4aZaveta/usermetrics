@@ -40,7 +40,6 @@ class UserBackendInfo extends AbstractUserMetricFamily {
 			yield new Metric(1, [
 				'user' => $user['uid'],
 				'backend' => $user['backend'],
-				'display_name' => $user['display_name'],
 			]);
 		}
 	}

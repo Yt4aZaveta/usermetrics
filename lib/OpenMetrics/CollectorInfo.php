@@ -46,7 +46,7 @@ class CollectorInfo implements IMetricFamily {
 		$snapshot = $this->collector->getSnapshot();
 		yield new Metric(
 			$snapshot['duration_seconds'],
-			['users' => (string)$snapshot['user_count']],
+			[],
 			$snapshot['collected_at'],
 		);
 	}

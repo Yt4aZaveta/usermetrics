@@ -37,11 +37,10 @@ class UserShares extends AbstractUserMetricFamily {
 	#[\Override]
 	protected function exportUsers(array $users): Generator {
 		foreach ($users as $user) {
-			if ($user['shares'] === []) {
-				yield new Metric(0, ['user' => $user['uid'], 'type' => 'none']);
-				continue;
-			}
 			foreach ($user['shares'] as $type => $count) {
+				if ($count <= 0) {
+					continue;
+				}
 				yield new Metric($count, ['user' => $user['uid'], 'type' => $type]);
 			}
 		}

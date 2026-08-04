@@ -31,7 +31,7 @@ class UserStorageUsedBytes extends AbstractUserMetricFamily {
 
 	#[\Override]
 	public function help(): string {
-		return 'Bytes used in the user home files directory';
+		return 'Bytes used in the user home files directory (excludes unscanned size=-1 nodes; see usermetrics_user_storage_unscanned_files)';
 	}
 
 	#[\Override]

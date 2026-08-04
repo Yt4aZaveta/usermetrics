@@ -31,7 +31,7 @@ class UserFirstLoginTimestamp extends AbstractUserMetricFamily {
 
 	#[\Override]
 	public function help(): string {
-		return 'Unix timestamp of the user first login (0 = never, -1 = unknown)';
+		return 'Unix timestamp of the user first login (0 = never or unknown)';
 	}
 
 	#[\Override]
