@@ -80,7 +80,8 @@ All names are prefixed with `nextcloud_` by the core exporter.
 
 | Metric | Labels | Description |
 |--------|--------|-------------|
-| `usermetrics_user_storage_used_bytes` | `user` | Used space in home `files/` |
+| `usermetrics_user_storage_used_bytes` | `user` | Used space in home `files/` (excludes unscanned `size=-1` nodes) |
+| `usermetrics_user_storage_unscanned_files` | `user` | Home `files/` nodes with unknown size (common on S3); only emitted when > 0 |
 | `usermetrics_user_quota_bytes` | `user` | Quota (`-3` = unlimited, `-2` = unknown) |
 | `usermetrics_user_free_bytes` | `user` | Remaining quota |
 | `usermetrics_user_quota_usage_ratio` | `user` | Usage ratio `0..1` |
@@ -88,7 +89,7 @@ All names are prefixed with `nextcloud_` by the core exporter.
 | `usermetrics_user_first_login_timestamp_seconds` | `user` | First login |
 | `usermetrics_user_enabled` | `user` | Account enabled (`1`/`0`) |
 | `usermetrics_user_has_email` | `user` | Email configured |
-| `usermetrics_user_backend_info` | `user`, `backend`, `display_name` | Auth backend |
+| `usermetrics_user_backend_info` | `user`, `backend` | Auth backend (`Database` / `LDAP` / …) |
 | `usermetrics_user_shares` | `user`, `type` | Owned shares by type |
 | `usermetrics_user_shares_received` | `user` | Incoming user shares |
 | `usermetrics_user_files` | `user` | File count |
@@ -100,7 +101,8 @@ All names are prefixed with `nextcloud_` by the core exporter.
 | `usermetrics_user_trashbin_bytes` | `user` | Trashbin size |
 | `usermetrics_users` | `state` | Totals: `enabled` / `disabled` / `all` |
 | `usermetrics_users_never_logged_in` | — | Users who never logged in |
-| `usermetrics_collector_duration_seconds` | `users` | Snapshot collection time |
+| `usermetrics_collector_duration_seconds` | — | Snapshot collection time |
+| `usermetrics_collector_errors` | — | Failed enrich/collect stages (`0` = healthy; stale last-good may still be served) |
 
 Share `type` values: `user`, `group`, `link`, `email`, `remote`, `circle`, `room`, `deck`, …
 
@@ -186,13 +188,14 @@ Notes:
 - LDAP users appear in metrics after their first login or an account sync (`occ user:sync-account-data`).
 - Storage and file counts are 0 until a user logs in for the first time (their home is not created yet).
 - Users removed from LDAP keep being exported until you clean remnants (`occ ldap:show-remnants`).
-- `usermetrics_user_backend_info` carries `backend` and `display_name` labels, which helps when LDAP user IDs are UUIDs.
+- Metrics key users by Nextcloud `uid` (often a UUID for LDAP). Display names are read for internal profile enrichment (`has_email`, etc.) but are **not** exported as labels — they churn and inflate cardinality.
 
 ## How it works
 
 1. Exporters are registered in `appinfo/info.xml` via `<openmetrics>`.
 2. On scrape, `UserMetricsCollector` runs batched SQL (preferences, mounts/filecache, shares, groups, tokens, 2FA) once and caches the snapshot.
-3. Each `IMetricFamily` reads from that snapshot — no per-user filesystem mounts.
+3. On enrich/collect failure, a last-known-good snapshot is served and `usermetrics_collector_errors` is non-zero.
+4. Each `IMetricFamily` reads from that snapshot — no per-user filesystem mounts.
 
 ## License
 
