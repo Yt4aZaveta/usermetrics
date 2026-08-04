@@ -189,6 +189,7 @@ class UserMetricsCollector {
 		$users = [];
 		try {
 			$backendByUid = $this->loadBackendMap();
+			$profileByUid = $this->loadAccountProfiles();
 
 			$qb = $this->db->getQueryBuilder();
 			$result = $qb->select('uid', 'data')
@@ -196,13 +197,25 @@ class UserMetricsCollector {
 				->executeQuery();
 			while ($row = $result->fetch()) {
 				$uid = (string)$row['uid'];
-				$data = json_decode((string)($row['data'] ?? ''), true);
-				$displayName = '';
-				$email = '';
-				if (is_array($data)) {
-					$displayName = (string)($data['displayname']['value'] ?? '');
-					$email = (string)($data['email']['value'] ?? '');
+				$profile = $profileByUid[$uid] ?? null;
+				$displayName = $profile['display_name'] ?? '';
+				$email = $profile['email'] ?? '';
+
+				// Fallback to the JSON blob when accounts_data has no row yet.
+				if (($displayName === '' || $email === '') && !empty($row['data'])) {
+					$data = json_decode((string)$row['data'], true);
+					if (is_array($data)) {
+						if ($displayName === '') {
+							$displayName = (string)($data['displayname']['value']
+								?? $data['display-name']['value']
+								?? '');
+						}
+						if ($email === '') {
+							$email = (string)($data['email']['value'] ?? '');
+						}
+					}
 				}
+
 				$users[$uid] = $this->emptyRow(
 					$uid,
 					$displayName !== '' ? $displayName : $uid,
@@ -217,6 +230,54 @@ class UserMetricsCollector {
 		}
 
 		return $users;
+	}
+
+	/**
+	 * Read display name / email from accounts_data (preferred over the JSON blob).
+	 *
+	 * @return array<string, array{display_name: string, email: string}>
+	 */
+	private function loadAccountProfiles(): array {
+		$profiles = [];
+		if (!$this->tableExists('accounts_data')) {
+			return $profiles;
+		}
+
+		try {
+			$qb = $this->db->getQueryBuilder();
+			$result = $qb->select('uid', 'name', 'value')
+				->from('accounts_data')
+				->where($qb->expr()->in('name', $qb->createNamedParameter(
+					['displayname', 'display-name', 'email'],
+					IQueryBuilder::PARAM_STR_ARRAY,
+				)))
+				->executeQuery();
+
+			while ($row = $result->fetch()) {
+				$uid = (string)$row['uid'];
+				if (!isset($profiles[$uid])) {
+					$profiles[$uid] = ['display_name' => '', 'email' => ''];
+				}
+				$name = (string)$row['name'];
+				$value = (string)($row['value'] ?? '');
+				if ($value === '') {
+					continue;
+				}
+				if ($name === 'displayname' || $name === 'display-name') {
+					// Prefer non-legacy key if both exist.
+					if ($name === 'displayname' || $profiles[$uid]['display_name'] === '') {
+						$profiles[$uid]['display_name'] = $value;
+					}
+				} elseif ($name === 'email') {
+					$profiles[$uid]['email'] = $value;
+				}
+			}
+			$result->closeCursor();
+		} catch (Throwable $e) {
+			$this->logger->warning('usermetrics: failed to read accounts_data', ['exception' => $e]);
+		}
+
+		return $profiles;
 	}
 
 	/**

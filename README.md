@@ -61,6 +61,8 @@ By default the endpoint is localhost-only. Allow Prometheus scrapers in `config/
 ],
 ```
 
+If Prometheus scrapes by IP (common in Kubernetes) and gets `400 Trusted domain error`, also add that host to `trusted_domains` — Nextcloud still checks the Host header on `/metrics` ([upstream #58614](https://github.com/nextcloud/server/issues/58614)). Prefer scraping via the real domain name when possible.
+
 ### Prometheus scrape config
 
 ```yaml
@@ -86,7 +88,7 @@ All names are prefixed with `nextcloud_` by the core exporter.
 | `usermetrics_user_first_login_timestamp_seconds` | `user` | First login |
 | `usermetrics_user_enabled` | `user` | Account enabled (`1`/`0`) |
 | `usermetrics_user_has_email` | `user` | Email configured |
-| `usermetrics_user_backend_info` | `user`, `backend` | Auth backend |
+| `usermetrics_user_backend_info` | `user`, `backend`, `display_name` | Auth backend |
 | `usermetrics_user_shares` | `user`, `type` | Owned shares by type |
 | `usermetrics_user_shares_received` | `user` | Incoming user shares |
 | `usermetrics_user_files` | `user` | File count |
