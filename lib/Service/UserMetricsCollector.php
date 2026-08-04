@@ -34,6 +34,7 @@ use Throwable;
  *   enabled: bool,
  *   has_email: bool,
  *   storage_used_bytes: int|float,
+ *   storage_unscanned_files: int,
  *   trashbin_bytes: int|float,
  *   quota_bytes: int|float,
  *   free_bytes: int|float,
@@ -71,6 +72,12 @@ class UserMetricsCollector {
 
 	private readonly ICache $cache;
 
+	/** @var list<string> */
+	private array $enrichErrors = [];
+
+	/** @var array|null In-request memo so all exporters share one collect() */
+	private ?array $localSnapshot = null;
+
 	public function __construct(
 		private IDBConnection $db,
 		private IUserManager $userManager,
@@ -91,40 +98,94 @@ class UserMetricsCollector {
 	 *   never_logged_in: int,
 	 *   enabled_count: int,
 	 *   disabled_count: int,
+	 *   enrich_errors: list<string>,
+	 *   storage_unscanned_files: int,
 	 * }
 	 */
 	public function getSnapshot(): array {
+		if ($this->localSnapshot !== null) {
+			return $this->localSnapshot;
+		}
+
 		$ttl = $this->getCacheTtl();
-		$cached = $this->cache->get('snapshot');
-		if (is_array($cached)) {
+		$cacheKey = $this->snapshotCacheKey();
+		$lastGoodKey = $cacheKey . ':last_good';
+		$cached = $this->cache->get($cacheKey);
+
+		if (is_array($cached) && ($cached['enrich_errors'] ?? []) === []) {
 			$this->logger->debug('Returning cached snapshot', [
 				'users' => $cached['user_count'] ?? count($cached['users'] ?? []),
 				'ttl' => $ttl,
+				'cache_key' => $cacheKey,
 			]);
+			$this->localSnapshot = $cached;
 			return $cached;
 		}
 
 		$this->logger->debug('Collecting fresh user metrics snapshot');
+		$this->enrichErrors = [];
 		$started = microtime(true);
 		try {
 			$snapshot = $this->collect();
 		} catch (Throwable $e) {
 			$this->logger->critical('Snapshot collection failed', ['exception' => $e]);
+			$stale = $this->serveLastGood($lastGoodKey, ['collect']);
+			if ($stale !== null) {
+				return $stale;
+			}
 			throw $e;
 		}
 		$snapshot['duration_seconds'] = microtime(true) - $started;
 		$snapshot['collected_at'] = time();
+		$snapshot['enrich_errors'] = $this->enrichErrors;
 
-		$this->cache->set('snapshot', $snapshot, $ttl);
+		if ($this->enrichErrors !== []) {
+			$this->logger->warning('Snapshot enrich incomplete; not caching', [
+				'errors' => $this->enrichErrors,
+			]);
+			$stale = $this->serveLastGood($lastGoodKey, $this->enrichErrors);
+			if ($stale !== null) {
+				return $stale;
+			}
+			// No previous good — return partial once, but do not cache zeros as truth.
+			$this->localSnapshot = $snapshot;
+			return $snapshot;
+		}
+
+		// Primary TTL cache + longer-lived last-good for enrich/collect failures.
+		$this->cache->set($cacheKey, $snapshot, $ttl);
+		$this->cache->set($lastGoodKey, $snapshot, max($ttl * 12, 3600));
 		$this->logger->info('Snapshot collected', [
 			'users' => $snapshot['user_count'],
 			'enabled' => $snapshot['enabled_count'],
 			'disabled' => $snapshot['disabled_count'],
 			'never_logged_in' => $snapshot['never_logged_in'],
+			'storage_unscanned_files' => $snapshot['storage_unscanned_files'],
 			'duration_seconds' => round($snapshot['duration_seconds'], 4),
 			'cache_ttl' => $ttl,
+			'cache_key' => $cacheKey,
 		]);
+		$this->localSnapshot = $snapshot;
 		return $snapshot;
+	}
+
+	/**
+	 * @param list<string> $errors
+	 * @return array|null
+	 */
+	private function serveLastGood(string $lastGoodKey, array $errors): ?array {
+		$lastGood = $this->cache->get($lastGoodKey);
+		if (!is_array($lastGood) || !isset($lastGood['users'])) {
+			return null;
+		}
+		$stale = $lastGood;
+		$stale['enrich_errors'] = $errors;
+		$this->logger->warning('Serving last known-good snapshot after collect/enrich failure', [
+			'errors' => $errors,
+			'users' => $stale['user_count'] ?? count($stale['users']),
+		]);
+		$this->localSnapshot = $stale;
+		return $stale;
 	}
 
 	/**
@@ -134,6 +195,7 @@ class UserMetricsCollector {
 	 *   never_logged_in: int,
 	 *   enabled_count: int,
 	 *   disabled_count: int,
+	 *   storage_unscanned_files: int,
 	 * }
 	 */
 	private function collect(): array {
@@ -160,9 +222,11 @@ class UserMetricsCollector {
 		$neverLoggedIn = 0;
 		$enabledCount = 0;
 		$disabledCount = 0;
+		$unscannedTotal = 0;
 		foreach ($users as &$user) {
 			$user['free_bytes'] = $this->computeFreeBytes($user['quota_bytes'], $user['storage_used_bytes']);
 			$user['quota_usage_ratio'] = $this->computeUsageRatio($user['quota_bytes'], $user['storage_used_bytes']);
+			$unscannedTotal += $user['storage_unscanned_files'];
 			if ($user['last_login'] === 0) {
 				$neverLoggedIn++;
 			}
@@ -180,6 +244,7 @@ class UserMetricsCollector {
 			'never_logged_in' => $neverLoggedIn,
 			'enabled_count' => $enabledCount,
 			'disabled_count' => $disabledCount,
+			'storage_unscanned_files' => $unscannedTotal,
 		];
 	}
 
@@ -192,12 +257,9 @@ class UserMetricsCollector {
 			return $this->buildUserBaseFromBackends();
 		}
 
-		$users = $this->buildUserBaseFromAccounts();
-		if ($users === []) {
-			// Accounts table empty or unreadable, fall back to backend enumeration.
-			return $this->buildUserBaseFromBackends();
-		}
-		return $users;
+		// Default "accounts": never fall back to backend enumeration (would hit LDAP on scrape).
+		// Empty table is a valid empty instance; exceptions propagate to getSnapshot().
+		return $this->buildUserBaseFromAccounts();
 	}
 
 	/**
@@ -211,47 +273,43 @@ class UserMetricsCollector {
 	 */
 	private function buildUserBaseFromAccounts(): array {
 		$users = [];
-		try {
-			$backendByUid = $this->loadBackendMap();
-			$profileByUid = $this->loadAccountProfiles();
+		$backendByUid = $this->loadBackendMap();
+		$profileByUid = $this->loadAccountProfiles();
 
-			$qb = $this->db->getQueryBuilder();
-			$result = $qb->select('uid', 'data')
-				->from('accounts')
-				->executeQuery();
-			while ($row = $result->fetch()) {
-				$uid = (string)$row['uid'];
-				$profile = $profileByUid[$uid] ?? null;
-				$displayName = $profile['display_name'] ?? '';
-				$email = $profile['email'] ?? '';
+		$qb = $this->db->getQueryBuilder();
+		$result = $qb->select('uid', 'data')
+			->from('accounts')
+			->executeQuery();
+		while ($row = $result->fetch()) {
+			$uid = (string)$row['uid'];
+			$profile = $profileByUid[$uid] ?? null;
+			$displayName = $profile['display_name'] ?? '';
+			$email = $profile['email'] ?? '';
 
-				// Fallback to the JSON blob when accounts_data has no row yet.
-				if (($displayName === '' || $email === '') && !empty($row['data'])) {
-					$data = json_decode((string)$row['data'], true);
-					if (is_array($data)) {
-						if ($displayName === '') {
-							$displayName = (string)($data['displayname']['value']
-								?? $data['display-name']['value']
-								?? '');
-						}
-						if ($email === '') {
-							$email = (string)($data['email']['value'] ?? '');
-						}
+			// Fallback to the JSON blob when accounts_data has no row yet.
+			if (($displayName === '' || $email === '') && !empty($row['data'])) {
+				$data = json_decode((string)$row['data'], true);
+				if (is_array($data)) {
+					if ($displayName === '') {
+						$displayName = (string)($data['displayname']['value']
+							?? $data['display-name']['value']
+							?? '');
+					}
+					if ($email === '') {
+						$email = (string)($data['email']['value'] ?? '');
 					}
 				}
-
-				$users[$uid] = $this->emptyRow(
-					$uid,
-					$displayName !== '' ? $displayName : $uid,
-					$backendByUid[$uid] ?? 'unknown',
-					true,
-					$email !== '',
-				);
 			}
-			$result->closeCursor();
-		} catch (Throwable $e) {
-			$this->logger->warning('usermetrics: failed to read accounts table', ['exception' => $e]);
+
+			$users[$uid] = $this->emptyRow(
+				$uid,
+				$displayName !== '' ? $displayName : $uid,
+				$backendByUid[$uid] ?? 'unknown',
+				true,
+				$email !== '',
+			);
 		}
+		$result->closeCursor();
 
 		return $users;
 	}
@@ -299,6 +357,7 @@ class UserMetricsCollector {
 			$result->closeCursor();
 		} catch (Throwable $e) {
 			$this->logger->warning('usermetrics: failed to read accounts_data', ['exception' => $e]);
+			$this->enrichErrors[] = 'accounts_data';
 		}
 
 		return $profiles;
@@ -322,6 +381,7 @@ class UserMetricsCollector {
 			$result->closeCursor();
 		} catch (Throwable $e) {
 			$this->logger->warning('usermetrics: failed to read users table', ['exception' => $e]);
+			$this->enrichErrors[] = 'users';
 		}
 
 		if ($this->tableExists('ldap_user_mapping')) {
@@ -336,6 +396,7 @@ class UserMetricsCollector {
 				$result->closeCursor();
 			} catch (Throwable $e) {
 				$this->logger->warning('usermetrics: failed to read LDAP user mapping', ['exception' => $e]);
+				$this->enrichErrors[] = 'ldap_user_mapping';
 			}
 		}
 
@@ -378,6 +439,7 @@ class UserMetricsCollector {
 			$result->closeCursor();
 		} catch (Throwable $e) {
 			$this->logger->warning('usermetrics: failed to read accounts table', ['exception' => $e]);
+			$this->enrichErrors[] = 'accounts';
 		}
 
 		return $users;
@@ -394,6 +456,7 @@ class UserMetricsCollector {
 			'enabled' => $enabled,
 			'has_email' => $hasEmail,
 			'storage_used_bytes' => 0,
+			'storage_unscanned_files' => 0,
 			'trashbin_bytes' => 0,
 			'quota_bytes' => self::SPACE_UNLIMITED,
 			'free_bytes' => self::SPACE_UNLIMITED,
@@ -474,6 +537,7 @@ class UserMetricsCollector {
 			}
 		} catch (Throwable $e) {
 			$this->logger->warning('usermetrics: failed to read preferences', ['exception' => $e]);
+			$this->enrichErrors[] = 'preferences';
 		}
 	}
 
@@ -508,13 +572,15 @@ class UserMetricsCollector {
 	 *
 	 * Prefer SUM over the cached directory-node size: with primary object
 	 * stores (S3) parent folder sizes are often left at 0 even when children
-	 * have correct sizes.
+	 * have correct sizes. Rows with size=-1 (unscanned) are excluded from the
+	 * sum and counted separately as storage_unscanned_files.
 	 *
 	 * @param array<string, UserRow> $users
 	 */
 	private function enrichStorage(array &$users): void {
 		$this->sumHomeBytes($users, 'files/%', 'storage_used_bytes', 'storage usage');
 		$this->sumHomeBytes($users, 'files_trashbin/%', 'trashbin_bytes', 'trashbin usage');
+		$this->countUnscannedHomeFiles($users);
 	}
 
 	/**
@@ -547,6 +613,42 @@ class UserMetricsCollector {
 			$result->closeCursor();
 		} catch (Throwable $e) {
 			$this->logger->warning('usermetrics: failed to read ' . $logLabel, ['exception' => $e]);
+			$this->enrichErrors[] = $targetKey;
+		}
+	}
+
+	/**
+	 * Count home files/ nodes with unknown size (-1 = unscanned), common on S3.
+	 *
+	 * @param array<string, UserRow> $users
+	 */
+	private function countUnscannedHomeFiles(array &$users): void {
+		try {
+			$dirMime = $this->mimeTypeLoader->getId('httpd/unix-directory');
+			$qb = $this->db->getQueryBuilder();
+			$result = $qb->select('m.user_id')
+				->selectAlias($qb->func()->count('*'), 'cnt')
+				->from('mounts', 'm')
+				->innerJoin('m', 'filecache', 'f', $qb->expr()->eq('f.storage', 'm.storage_id'))
+				->where($qb->expr()->eq('m.mount_point', $this->homeMountPoint($qb)))
+				->andWhere($qb->expr()->isNotNull('m.user_id'))
+				->andWhere($qb->expr()->like('f.path', $qb->createNamedParameter('files/%')))
+				->andWhere($qb->expr()->neq('f.mimetype', $qb->createNamedParameter($dirMime, IQueryBuilder::PARAM_INT)))
+				->andWhere($qb->expr()->lt('f.size', $qb->createNamedParameter(0, IQueryBuilder::PARAM_INT)))
+				->groupBy('m.user_id')
+				->executeQuery();
+
+			while ($row = $result->fetch()) {
+				$uid = (string)$row['user_id'];
+				if (!isset($users[$uid])) {
+					continue;
+				}
+				$users[$uid]['storage_unscanned_files'] = (int)$row['cnt'];
+			}
+			$result->closeCursor();
+		} catch (Throwable $e) {
+			$this->logger->warning('usermetrics: failed to count unscanned files', ['exception' => $e]);
+			$this->enrichErrors[] = 'storage_unscanned';
 		}
 	}
 
@@ -572,6 +674,7 @@ class UserMetricsCollector {
 			$result->closeCursor();
 		} catch (Throwable $e) {
 			$this->logger->warning('usermetrics: failed to read shares', ['exception' => $e]);
+			$this->enrichErrors[] = 'shares';
 		}
 
 		try {
@@ -592,6 +695,7 @@ class UserMetricsCollector {
 			$result->closeCursor();
 		} catch (Throwable $e) {
 			$this->logger->warning('usermetrics: failed to read received shares', ['exception' => $e]);
+			$this->enrichErrors[] = 'shares_received';
 		}
 	}
 
@@ -626,30 +730,61 @@ class UserMetricsCollector {
 			$result->closeCursor();
 		} catch (Throwable $e) {
 			$this->logger->warning('usermetrics: failed to count files', ['exception' => $e]);
+			$this->enrichErrors[] = 'files';
 		}
 	}
 
 	/**
+	 * Local groups live in group_user; LDAP groups are cached in
+	 * ldap_group_membership. Union by (uid, group) so dual membership is not double-counted.
+	 *
 	 * @param array<string, UserRow> $users
 	 */
 	private function enrichGroups(array &$users): void {
+		/** @var array<string, array<string, true>> uid => set of group ids */
+		$memberships = [];
+
 		try {
 			$qb = $this->db->getQueryBuilder();
-			$result = $qb->select('uid', $qb->func()->count('*', 'cnt'))
+			$result = $qb->select('uid', 'gid')
 				->from('group_user')
-				->groupBy('uid')
 				->executeQuery();
 
 			while ($row = $result->fetch()) {
 				$uid = (string)$row['uid'];
-				if (!isset($users[$uid])) {
-					continue;
-				}
-				$users[$uid]['groups'] = (int)$row['cnt'];
+				$memberships[$uid][(string)$row['gid']] = true;
 			}
 			$result->closeCursor();
 		} catch (Throwable $e) {
 			$this->logger->warning('usermetrics: failed to count groups', ['exception' => $e]);
+			$this->enrichErrors[] = 'groups';
+			return;
+		}
+
+		if ($this->tableExists('ldap_group_membership')) {
+			try {
+				$qb = $this->db->getQueryBuilder();
+				$result = $qb->select('userid', 'groupid')
+					->from('ldap_group_membership')
+					->executeQuery();
+
+				while ($row = $result->fetch()) {
+					$uid = (string)$row['userid'];
+					$memberships[$uid][(string)$row['groupid']] = true;
+				}
+				$result->closeCursor();
+			} catch (Throwable $e) {
+				$this->logger->warning('usermetrics: failed to count LDAP groups', ['exception' => $e]);
+				$this->enrichErrors[] = 'ldap_groups';
+				// Still apply local group_user counts collected above.
+			}
+		}
+
+		foreach ($memberships as $uid => $groups) {
+			if (!isset($users[$uid])) {
+				continue;
+			}
+			$users[$uid]['groups'] = count($groups);
 		}
 	}
 
@@ -674,6 +809,7 @@ class UserMetricsCollector {
 			$result->closeCursor();
 		} catch (Throwable $e) {
 			$this->logger->warning('usermetrics: failed to count auth tokens', ['exception' => $e]);
+			$this->enrichErrors[] = 'auth_tokens';
 		}
 	}
 
@@ -702,6 +838,7 @@ class UserMetricsCollector {
 			$result->closeCursor();
 		} catch (Throwable $e) {
 			$this->logger->warning('usermetrics: failed to read 2FA providers', ['exception' => $e]);
+			$this->enrichErrors[] = 'two_factor';
 		}
 	}
 
@@ -728,6 +865,7 @@ class UserMetricsCollector {
 			$result->closeCursor();
 		} catch (Throwable $e) {
 			$this->logger->warning('usermetrics: failed to count external mounts', ['exception' => $e]);
+			$this->enrichErrors[] = 'external_mounts';
 		}
 	}
 
@@ -756,5 +894,15 @@ class UserMetricsCollector {
 	private function getCacheTtl(): int {
 		$ttl = $this->appConfig->getValueInt(Application::APP_ID, 'cache_ttl', 300);
 		return max(30, $ttl);
+	}
+
+	/**
+	 * Fingerprint config that changes snapshot contents so TTL cache does not
+	 * serve a snapshot built under different settings.
+	 */
+	private function snapshotCacheKey(): string {
+		$userSource = $this->appConfig->getValueString(Application::APP_ID, 'user_source', 'accounts');
+		$collectFiles = $this->appConfig->getValueBool(Application::APP_ID, 'collect_file_counts', true) ? '1' : '0';
+		return 'snapshot:v1:src=' . $userSource . ':files=' . $collectFiles;
 	}
 }
