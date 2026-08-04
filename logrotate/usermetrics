@@ -4,7 +4,12 @@
 #   sudo cp logrotate/usermetrics /etc/logrotate.d/usermetrics
 #
 # Adjust the path if you changed it with:
-#   sudo -u www-data php /var/www/nextcloud/occ usermetrics:logging
+#   sudo -u nginx php /var/www/nextcloud/occ usermetrics:logging
+#   # (or www-data on Debian/Ubuntu)
+#
+# Set create/su to the same user that runs PHP for Nextcloud:
+#   nginx nginx      — RHEL/Alma/Rocky + nginx/php-fpm
+#   www-data www-data — Debian/Ubuntu + Apache
 
 /var/www/nextcloud/data/usermetrics.log {
 	weekly
@@ -14,6 +19,6 @@
 	missingok
 	notifempty
 	copytruncate
-	create 0640 www-data www-data
-	su www-data www-data
+	create 0640 nginx nginx
+	su nginx nginx
 }

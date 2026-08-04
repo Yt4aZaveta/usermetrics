@@ -6,26 +6,42 @@ Requires **Nextcloud 33–34** (OpenMetrics API introduced in 33).
 
 ## Install from release (recommended)
 
+Run `occ` and own app files as the **same user that runs PHP** for Nextcloud (not root):
+
+- Debian/Ubuntu + Apache: usually `www-data`
+- RHEL/Alma/Rocky + nginx/php-fpm: usually `nginx`
+
+```bash
+# set once for the rest of this guide
+export NEXTCLOUD_USER=nginx   # or: www-data
+```
+
 1. Download the latest `usermetrics-*.tar.gz` from https://github.com/Yt4aZaveta/usermetrics/releases/latest  
 2. Extract and enable:
 
 ```bash
-sudo -u www-data tar xzf usermetrics-1.0.0.tar.gz -C /var/www/nextcloud/custom_apps
-sudo -u www-data php /var/www/nextcloud/occ app:enable usermetrics
+sudo -u "$NEXTCLOUD_USER" tar xzf usermetrics-1.2.0.tar.gz -C /var/www/nextcloud/custom_apps
+sudo -u "$NEXTCLOUD_USER" php /var/www/nextcloud/occ app:enable usermetrics
+```
+
+If you unpacked as root, fix ownership so PHP can read the app and write its log:
+
+```bash
+sudo chown -R "$NEXTCLOUD_USER:$NEXTCLOUD_USER" /var/www/nextcloud/custom_apps/usermetrics
 ```
 
 3. Confirm:
 
 ```bash
-sudo -u www-data php /var/www/nextcloud/occ app:list | grep usermetrics
+sudo -u "$NEXTCLOUD_USER" php /var/www/nextcloud/occ app:list | grep usermetrics
 curl -s http://127.0.0.1/metrics | grep usermetrics
 ```
 
 ### Install from git
 
 ```bash
-sudo -u www-data git clone https://github.com/Yt4aZaveta/usermetrics.git /var/www/nextcloud/custom_apps/usermetrics
-sudo -u www-data php /var/www/nextcloud/occ app:enable usermetrics
+sudo -u "$NEXTCLOUD_USER" git clone https://github.com/Yt4aZaveta/usermetrics.git /var/www/nextcloud/custom_apps/usermetrics
+sudo -u "$NEXTCLOUD_USER" php /var/www/nextcloud/occ app:enable usermetrics
 ```
 
 ## Grafana dashboard
@@ -132,39 +148,39 @@ App config keys (`occ config:app:set usermetrics …`):
 | `log_level` | `info` | Minimum level: `debug`, `info`, `warning`, `critical` |
 
 ```bash
-sudo -u www-data php /var/www/nextcloud/occ config:app:set usermetrics cache_ttl --value=600
-sudo -u www-data php /var/www/nextcloud/occ config:app:set usermetrics collect_file_counts --value=false
+sudo -u "$NEXTCLOUD_USER" php /var/www/nextcloud/occ config:app:set usermetrics cache_ttl --value=600
+sudo -u "$NEXTCLOUD_USER" php /var/www/nextcloud/occ config:app:set usermetrics collect_file_counts --value=false
 ```
 
 ### Logging
 
-By default the app writes to `/var/www/nextcloud/data/usermetrics.log` (actually `{datadirectory}/usermetrics.log`). Levels: `debug` < `info` < `warning` < `critical`.
+By default the app writes to `{datadirectory}/usermetrics.log` (e.g. `/var/www/nextcloud/data/usermetrics.log`). That directory must be writable by the PHP user (`nginx` / `www-data`). Levels: `debug` < `info` < `warning` < `critical`.
 
 Show or change settings:
 
 ```bash
 # show current path and level
-sudo -u www-data php /var/www/nextcloud/occ usermetrics:logging
+sudo -u "$NEXTCLOUD_USER" php /var/www/nextcloud/occ usermetrics:logging
 
 # change level
-sudo -u www-data php /var/www/nextcloud/occ usermetrics:logging --level=debug
+sudo -u "$NEXTCLOUD_USER" php /var/www/nextcloud/occ usermetrics:logging --level=debug
 
 # change path
-sudo -u www-data php /var/www/nextcloud/occ usermetrics:logging --file=/var/log/nextcloud/usermetrics.log
+sudo -u "$NEXTCLOUD_USER" php /var/www/nextcloud/occ usermetrics:logging --file=/var/log/nextcloud/usermetrics.log
 
 # reset path to default
-sudo -u www-data php /var/www/nextcloud/occ usermetrics:logging --file=
+sudo -u "$NEXTCLOUD_USER" php /var/www/nextcloud/occ usermetrics:logging --file=
 
 # same via generic config API
-sudo -u www-data php /var/www/nextcloud/occ config:app:set usermetrics log_level --value=warning
-sudo -u www-data php /var/www/nextcloud/occ config:app:set usermetrics log_file --value=/var/log/nextcloud/usermetrics.log
+sudo -u "$NEXTCLOUD_USER" php /var/www/nextcloud/occ config:app:set usermetrics log_level --value=warning
+sudo -u "$NEXTCLOUD_USER" php /var/www/nextcloud/occ config:app:set usermetrics log_file --value=/var/log/nextcloud/usermetrics.log
 ```
 
-Logrotate example (uses `copytruncate`, safe while Nextcloud keeps the file open):
+Logrotate example (uses `copytruncate`, safe while Nextcloud keeps the file open). In `logrotate/usermetrics` set `create` / `su` to your PHP user (`nginx nginx` or `www-data www-data`):
 
 ```bash
 sudo cp /var/www/nextcloud/custom_apps/usermetrics/logrotate/usermetrics /etc/logrotate.d/usermetrics
-# edit the path inside if you changed log_file
+# edit the path and user/group inside if needed
 sudo logrotate -d /etc/logrotate.d/usermetrics
 ```
 
