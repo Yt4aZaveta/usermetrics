@@ -191,14 +191,14 @@ sudo logrotate -d /etc/logrotate.d/usermetrics
 
 ## LDAP and other external user backends
 
-With the default `user_source = accounts`, scrapes never contact the LDAP server: the user list, display names and emails are read from the local `oc_accounts` table, and the backend (`Database` / `LDAP`) is detected from the `oc_ldap_user_mapping` table. All other metrics (logins, shares, storage, groups, tokens, 2FA) come from local Nextcloud tables regardless of the auth backend.
+With the default `user_source = accounts`, scrapes never contact the LDAP server: the user list and emails are read from the local `oc_accounts` / `oc_accounts_data` tables, and the backend (`Database` / `LDAP`) is detected from the `oc_ldap_user_mapping` table. All other metrics (logins, shares, storage, groups, tokens, 2FA) come from local Nextcloud tables regardless of the auth backend.
 
 Notes:
 
 - LDAP users appear in metrics after their first login or an account sync (`occ user:sync-account-data`).
 - Storage and file counts are 0 until a user logs in for the first time (their home is not created yet).
 - Users removed from LDAP keep being exported until you clean remnants (`occ ldap:show-remnants`).
-- Metrics key users by Nextcloud `uid` (often a UUID for LDAP). Display names are read for internal profile enrichment (`has_email`, etc.) but are **not** exported as labels — they churn and inflate cardinality.
+- Metrics key users by Nextcloud `uid` (often a UUID for LDAP). Display names are not exported as labels — they churn and inflate cardinality.
 
 ## How it works
 

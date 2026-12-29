@@ -35,6 +35,15 @@ class UserFolders extends AbstractUserMetricFamily {
 	}
 
 	#[\Override]
+	public function metrics(): Generator {
+		$snapshot = $this->collector->getSnapshot();
+		if (!($snapshot['collect_file_counts'] ?? true)) {
+			return;
+		}
+		yield from $this->exportUsers($snapshot['users']);
+	}
+
+	#[\Override]
 	protected function exportUsers(array $users): Generator {
 		foreach ($users as $user) {
 			yield new Metric($user['folders'], ['user' => $user['uid']]);

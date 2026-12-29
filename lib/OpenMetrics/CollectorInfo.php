@@ -44,10 +44,6 @@ class CollectorInfo implements IMetricFamily {
 	#[\Override]
 	public function metrics(): Generator {
 		$snapshot = $this->collector->getSnapshot();
-		yield new Metric(
-			$snapshot['duration_seconds'],
-			[],
-			$snapshot['collected_at'],
-		);
+		yield new Metric($snapshot['duration_seconds']);
 	}
 }

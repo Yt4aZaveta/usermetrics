@@ -44,10 +44,6 @@ class CollectorErrors implements IMetricFamily {
 	#[\Override]
 	public function metrics(): Generator {
 		$snapshot = $this->collector->getSnapshot();
-		yield new Metric(
-			count($snapshot['enrich_errors'] ?? []),
-			[],
-			$snapshot['collected_at'],
-		);
+		yield new Metric(count($snapshot['enrich_errors'] ?? []));
 	}
 }

@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        php: ['8.2', '8.3']
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP ${{ matrix.php }}
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+
+      - name: Install dev dependencies
+        run: composer install --no-interaction --no-progress --prefer-dist
+
+      - name: Lint PHP files
+        run: composer lint
+
+      - name: Run unit tests
+        run: composer test
+
+      - name: Validate Grafana dashboard JSON and appinfo XML
+        run: |
+          php -r 'json_decode(file_get_contents("grafana/dashboard.json"), false, 512, JSON_THROW_ON_ERROR);'
+          php -r '$doc = new DOMDocument(); if (!$doc->load("appinfo/info.xml")) { exit(1); }'

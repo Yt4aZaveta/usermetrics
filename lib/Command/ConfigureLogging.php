@@ -49,7 +49,7 @@ class ConfigureLogging extends Command {
 		$changed = false;
 
 		if ($input->getOption('file') !== null) {
-			$file = (string)$input->getOption('file');
+			$file = trim((string)$input->getOption('file'));
 			if ($file === '') {
 				$this->appConfig->deleteKey(Application::APP_ID, 'log_file');
 				$output->writeln('<info>log_file reset to default ({datadirectory}/usermetrics.log)</info>');
@@ -58,14 +58,25 @@ class ConfigureLogging extends Command {
 					$output->writeln('<error>log file path must be absolute</error>');
 					return Command::FAILURE;
 				}
-				$dir = dirname($file);
-				if (!is_dir($dir)) {
-					$output->writeln('<error>Directory does not exist: ' . $dir . '</error>');
+				if (is_dir($file)) {
+					$output->writeln('<error>log file path points to a directory: ' . $file . '</error>');
 					return Command::FAILURE;
 				}
-				if (!is_writable($dir)) {
-					$output->writeln('<error>Directory is not writable by the web server user: ' . $dir . '</error>');
-					return Command::FAILURE;
+				if (file_exists($file)) {
+					if (!is_writable($file)) {
+						$output->writeln('<error>Log file is not writable by the web server user: ' . $file . '</error>');
+						return Command::FAILURE;
+					}
+				} else {
+					$dir = dirname($file);
+					if (!is_dir($dir)) {
+						$output->writeln('<error>Directory does not exist: ' . $dir . '</error>');
+						return Command::FAILURE;
+					}
+					if (!is_writable($dir)) {
+						$output->writeln('<error>Directory is not writable by the web server user: ' . $dir . '</error>');
+						return Command::FAILURE;
+					}
 				}
 				$this->appConfig->setValueString(Application::APP_ID, 'log_file', $file);
 				$output->writeln('<info>log_file set to ' . $file . '</info>');

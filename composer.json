@@ -7,6 +7,16 @@
 			"OCA\\UserMetrics\\": "lib/"
 		}
 	},
+	"autoload-dev": {
+		"psr-4": {
+			"OCA\\UserMetrics\\Tests\\": "tests/"
+		}
+	},
+	"require-dev": {
+		"phpunit/phpunit": "^11.5",
+		"psr/log": "^3.0",
+		"symfony/console": "^6.4 || ^7.0"
+	},
 	"config": {
 		"optimize-autoloader": true,
 		"classmap-authoritative": true,
@@ -16,6 +26,7 @@
 		"sort-packages": true
 	},
 	"scripts": {
-		"lint": "find . -name \\*.php -not -path './vendor/*' -print0 | xargs -0 -n1 php -l"
+		"lint": "find . -name \\*.php -not -path './vendor/*' -print0 | xargs -0 -n1 php -l",
+		"test": "phpunit"
 	}
 }

@@ -168,7 +168,7 @@ class FileLogger {
 	}
 
 	private function quote(string $value): string {
-		if ($value === '' || preg_match('/[\s=]/', $value) === 1) {
+		if ($value === '' || preg_match('/[\s="\\\\]/', $value) === 1) {
 			return '"' . addcslashes($value, "\\\"\n\r\t") . '"';
 		}
 		return $value;

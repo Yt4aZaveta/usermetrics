@@ -191,14 +191,14 @@ sudo logrotate -d /etc/logrotate.d/usermetrics
 
 ## LDAP и другие внешние user backends
 
-При значении по умолчанию `user_source = accounts` scrape не обращается к LDAP: список пользователей, display name и email читаются из локальной таблицы `oc_accounts`, а бэкенд (`Database` / `LDAP`) определяется по `oc_ldap_user_mapping`. Остальные метрики (логины, shares, хранилище, группы, токены, 2FA) всё равно берутся из локальных таблиц Nextcloud, независимо от auth backend.
+При значении по умолчанию `user_source = accounts` scrape не обращается к LDAP: список пользователей и email читаются из локальных таблиц `oc_accounts` / `oc_accounts_data`, а бэкенд (`Database` / `LDAP`) определяется по `oc_ldap_user_mapping`. Остальные метрики (логины, shares, хранилище, группы, токены, 2FA) всё равно берутся из локальных таблиц Nextcloud, независимо от auth backend.
 
 Замечания:
 
 - LDAP-пользователи появляются в метриках после первого входа или синхронизации аккаунтов (`occ user:sync-account-data`).
 - Хранилище и счётчики файлов = 0, пока пользователь ни разу не входил (домашний каталог ещё не создан).
 - Пользователи, удалённые из LDAP, продолжают экспортироваться, пока не почистите remnants (`occ ldap:show-remnants`).
-- В метриках ключ пользователя — Nextcloud `uid` (для LDAP часто UUID). Display name используется внутри для профиля (`has_email` и т.п.), но **не** уходит в labels — он часто меняется и раздувает cardinality.
+- В метриках ключ пользователя — Nextcloud `uid` (для LDAP часто UUID). Display name не экспортируется в labels — он часто меняется и раздувает cardinality.
 
 ## Как это работает
 
